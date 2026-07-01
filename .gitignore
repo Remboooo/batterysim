@@ -1,0 +1,33 @@
+# Secrets — never commit real Home Assistant credentials
+authconfig.py
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Caches & pickles
+*.pkl
+data/cache/
+*cache*.csv
+
+# Generated reports / scratch output
+output/
+test_output*/
+test_*/
+
+# Data exports
+*.csv
+# ...but the hardware options CSV is part of the project
+!battery_options.csv
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Cursor agent scratch
+skills-lock.json

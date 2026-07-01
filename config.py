@@ -1,0 +1,126 @@
+"""
+Configuratiebestand voor de thuisbatterij simulator.
+
+Dit bestand bevat alle configureerbare parameters voor de simulatie,
+waaronder batterijspecificaties, contractgegevens, en Home Assistant sensoren.
+"""
+
+from typing import List
+
+# Batterijconfiguratie
+BATTERY_CAPACITY_KWH = 5.0  # Batterijcapaciteit in kWh
+BATTERY_MAX_CHARGE_RATE_KW = 2.4  # Maximaal laadvermogen in kW
+BATTERY_MAX_DISCHARGE_RATE_KW = 2.4  # Maximaal ontlaadvermogen in kW
+BATTERY_MIN_SOC_PERCENT = 0.0  # Minimale State of Charge (0-1)
+BATTERY_ROUND_TRIP_EFFICIENCY = 0.90  # Rondetapefficiëntie (0-1)
+BATTERY_DEGRADATION_PER_YEAR = 0.02  # Jaarlijkse degradatie (0-1)
+BATTERY_LIFETIME_YEARS = 15  # Kalenderlevensduur: jaren tot einde levensduur door enkel kalenderveroudering
+BATTERY_CYCLE_LIFE = 6000  # Cyclus-levensduur: full-equivalent cycli tot einde levensduur
+BATTERY_EOL_CAPACITY = 0.80  # Restcapaciteit waarbij de batterij als "op" geldt (einde levensduur)
+# Degradatiemodel: kalender- én cyclusveroudering vreten allebei aan hetzelfde
+# capaciteitsbudget (van 100% tot BATTERY_EOL_CAPACITY). Het verlies per jaar is de
+# som van beide; de effectieve levensduur is 1 / (1/kalender + cycli_per_jaar/cyclus).
+# De capaciteit zakt lineair, dus de jaarbesparing schaalt mee (gemiddeld over de
+# levensduur op (100% + EOL) / 2). Zo telt snellere slijtage door bijv.
+# prijsarbitrage mee in afschrijving en ROI.
+# Aanschafkosten komen uit battery_options.csv (incl. omvormer/installatie),
+# niet meer uit een vaste €/kWh-schatting.
+
+# Contractconfiguratie
+FIXED_RATE = 0.25  # Vast tarief in €/kWh
+FIXED_FEED_IN_TARIFF = 0.05  # Terugleververgoeding vast contract in €/kWh
+VAT_RATE = 1.21  # BTW tarief (factor, dus 1.21 = 21% BTW)
+ENABLE_SALDERING = False  # Salderingsregeling in- of uitschakelen
+
+# Prijsopbouw dynamisch contract (model van bijv. Frank Energie).
+#   importprijs = spot * VAT_RATE + ENERGY_TAX_INCL_VAT + PURCHASE_FEE_INCL_VAT
+#   exportprijs = spot * VAT_RATE + FEEDIN_FEE_INCL_VAT
+# `spot` is de kale beursprijs (excl. BTW). De heffing en vergoedingen hieronder
+# zijn vaste bedragen *inclusief* BTW en worden dus NIET nogmaals met VAT_RATE
+# vermenigvuldigd. Staan inkoop- en verkoopvergoeding gelijk, dan vallen ze in het
+# verschil import-export tegen elkaar weg en blijft alleen de energiebelasting als
+# asymmetrie over.
+ENERGY_TAX_INCL_VAT = 0.1108    # Energiebelasting (€/kWh, incl. BTW)
+PURCHASE_FEE_INCL_VAT = 0.0182  # Inkoopvergoeding leverancier (€/kWh, incl. BTW)
+FEEDIN_FEE_INCL_VAT = 0.0182    # Verkoop-/terugleververgoeding (€/kWh, incl. BTW)
+
+
+def dynamic_import_price(spot):
+    """All-in importprijs (€/kWh) uit de kale spotprijs (excl. BTW).
+
+    Werkt met floats, numpy-arrays en pandas-Series.
+    """
+    return spot * VAT_RATE + ENERGY_TAX_INCL_VAT + PURCHASE_FEE_INCL_VAT
+
+
+def dynamic_export_price(spot):
+    """All-in teruglever-/exportprijs (€/kWh) uit de kale spotprijs (excl. BTW)."""
+    return spot * VAT_RATE + FEEDIN_FEE_INCL_VAT
+
+# EV configuratie
+EV_MAX_CHARGE_RATE_KW = 11.0  # Maximaal laadvermogen EV in kW
+EV_CHARGE_EFFICIENCY = 0.90  # Efficiëntie van het laden
+
+# PV-configuratie
+# Het huidige PV-systeem is 3450 Wp. PV-uitbreidingen worden gedefinieerd via de
+# hardware-CSV (kolom "PV extra Wp") en lineair geschaald t.o.v. dit vermogen.
+PV_CURRENT_WP = 3450  # Huidig PV-vermogen (Wp)
+
+# Hardware-opties (aanschafcombinaties) worden uit deze CSV ingelezen. Pas de CSV
+# aan en draai opnieuw — de code hoeft niet te wijzigen.
+HARDWARE_CSV = "battery_options.csv"
+
+# Wordt de BTW over de aanschaf van het batterijsysteem teruggevorderd?
+#   True  -> reken met "Prijs ex BTW"   (BTW terugvorderbaar/0%)
+#   False -> reken met "Prijs incl BTW" (BTW is een echte kostenpost)
+# Geldt voor de batterij/omvormer; voor zonnepanelen is het BTW-tarief sowieso 0%,
+# dus daar staat de incl-BTW-prijs in de CSV gelijk aan de ex-BTW-prijs.
+INVESTMENT_VAT_RECLAIMABLE = True
+
+# Home Assistant sensoren — verplicht voor de simulatie
+# Gebruik cumulatieve dag-energietellers (kWh/Wh, reset om middernacht).
+# NB: gebruik NIET een momentaan-vermogenssensor (W) voor PV — differentiëren daarvan
+# levert fysisch betekenisloze waarden op.
+GRID_IMPORT_SENSOR = "sensor.YOUR_GRID_IMPORT_TODAY"
+GRID_EXPORT_SENSOR = "sensor.YOUR_GRID_EXPORT_TODAY"
+PV_PRODUCTION_SENSOR = "sensor.YOUR_PV_ENERGY_TODAY"   # Wh dagteller -> /1000 = kWh
+EV_CHARGING_SENSOR = "sensor.YOUR_EV_ENERGY_TODAY"
+# Optioneel maar aanbevolen: laat leeg ("") om terug te vallen op 18:00–07:00.
+EV_PLUG_STATUS_SENSOR = "sensor.YOUR_EV_PLUG_STATUS"
+
+# Optionele sensoren — niet gebruikt door de kernsimulatie; laat leeg ("") om
+# het ophalen over te slaan. Handig als je ze later wilt analyseren.
+PRESENCE_GLOBAL_SENSOR = ""
+PERSON_1_SENSOR = ""
+PERSON_2_SENSOR = ""
+WEATHER_SENSOR = ""
+
+# Simulatieconfiguratie
+SIMULATION_DAYS = 365  # Aantal dagen voor simulatie
+TIME_RESOLUTION_MINUTES = 60  # Tijdresolutie in minuten
+FORECAST_HORIZON_HOURS = 24  # Voorspellingshorizon in uren (venster voor prijspercentielen)
+CACHE_ENABLED = True  # Of caching ingeschakeld moet zijn
+CACHE_DIR = "data/cache"  # Directory voor cachebestanden
+
+# Batterijstrategie — drempels voor de prijsarbitrage ("combined") strategie.
+# Alle waarden zijn configureerbaar; het algoritme bevat geen hardcoded drempels.
+# De prijsdrempels zijn percentielen (0-1) van het FORECAST_HORIZON_HOURS-venster.
+ARBITRAGE_CHEAP_QUANTILE = 0.25       # Prijs in dit laagste deel van het venster => laden uit net
+ARBITRAGE_DISCHARGE_QUANTILE = 0.50   # Ontlaad alleen als de prijs hier bovenuit komt (anders bewaren)
+ARBITRAGE_EXPENSIVE_QUANTILE = 0.75   # Prijs in dit hoogste deel van het venster => "duur"
+ARBITRAGE_SOLAR_RESERVE_MAX_FRAC = 0.50  # Max. deel van de capaciteit dat voor verwacht PV-overschot wordt vrijgehouden
+ARBITRAGE_MIN_GRID_CHARGE_KWH = 0.05  # Minimale netlading per uur (voorkomt nutteloze microladingen)
+SOLAR_ORACLE_HORIZON_HOURS = 8        # Vooruitkijk-venster (uren) voor PV-overschot-reservering
+
+# Validatie van configuratieparameters
+# Zorg dat percentages tussen 0 en 1 liggen
+BATTERY_MIN_SOC_PERCENT = max(0.0, min(1.0, BATTERY_MIN_SOC_PERCENT))
+BATTERY_ROUND_TRIP_EFFICIENCY = max(0.0, min(1.0, BATTERY_ROUND_TRIP_EFFICIENCY))
+BATTERY_DEGRADATION_PER_YEAR = max(0.0, min(1.0, BATTERY_DEGRADATION_PER_YEAR))
+EV_CHARGE_EFFICIENCY = max(0.0, min(1.0, EV_CHARGE_EFFICIENCY))
+
+# Zorg dat de arbitrage-percentielen tussen 0 en 1 liggen
+ARBITRAGE_CHEAP_QUANTILE = max(0.0, min(1.0, ARBITRAGE_CHEAP_QUANTILE))
+ARBITRAGE_DISCHARGE_QUANTILE = max(0.0, min(1.0, ARBITRAGE_DISCHARGE_QUANTILE))
+ARBITRAGE_EXPENSIVE_QUANTILE = max(0.0, min(1.0, ARBITRAGE_EXPENSIVE_QUANTILE))
+ARBITRAGE_SOLAR_RESERVE_MAX_FRAC = max(0.0, min(1.0, ARBITRAGE_SOLAR_RESERVE_MAX_FRAC))

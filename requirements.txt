@@ -1,0 +1,14 @@
+# Runtime dependencies for the battery simulator.
+# Install into the project virtualenv:
+#   python -m venv venv
+#   venv\Scripts\pip install -r requirements.txt   (Windows)
+#   venv/bin/pip install -r requirements.txt        (macOS/Linux)
+#
+# Only direct imports are listed; transitive packages are resolved by pip.
+
+pandas>=2.2
+numpy>=1.26
+scipy>=1.11
+matplotlib>=3.8
+seaborn>=0.13
+requests>=2.31
