@@ -7,6 +7,7 @@ Dit script voert de volledige simulatie uit en genereert het HTML-rapport.
 
 import argparse
 import logging
+import sys
 import webbrowser
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from config import (
 )
 from simulation.simulator import EnergySimulator
 from analysis.reporter import SimulationReporter
+from data.loader import DataFetchError
 from hardware import build_hardware_options
 
 logging.basicConfig(
@@ -76,6 +78,8 @@ def parse_arguments():
                              "(standaard: simulatie_rapport_<timestamp>.html)")
     parser.add_argument("--no-open", action="store_true",
                         help="Open het rapport niet automatisch in de browser")
+    parser.add_argument("--cache-only", action="store_true",
+                        help="Gebruik alleen gecachte data; haal geen nieuwe data op")
     return parser.parse_args()
 
 
@@ -110,10 +114,14 @@ def main():
     args = parse_arguments()
     print_config()
 
-    simulator = EnergySimulator()
-    ranking_df, detail = run_optimization(simulator, args.days)
-    report_path = generate_report(
-        ranking_df, detail, output_path=args.output, open_browser=not args.no_open)
+    try:
+        simulator = EnergySimulator(cache_only=args.cache_only)
+        ranking_df, detail = run_optimization(simulator, args.days)
+        report_path = generate_report(
+            ranking_df, detail, output_path=args.output, open_browser=not args.no_open)
+    except DataFetchError as e:
+        logger.error("Data ophalen mislukt: %s", e)
+        sys.exit(1)
 
     print("\nRanglijst hardware-opties (hoogste jaarlijks rendement):")
     print("=" * 90)

@@ -7,12 +7,17 @@ het ophalen van dynamische prijzen, en het beheren van caching.
 
 import os
 import pickle
+import time
 import pandas as pd
 import numpy as np
 import requests
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional, Tuple
 from pathlib import Path
+
+
+class DataFetchError(RuntimeError):
+    """Fout bij het ophalen van externe data (Home Assistant of prijs-API)."""
 
 from config import (
     GRID_IMPORT_SENSOR,
@@ -33,10 +38,11 @@ from authconfig import HA_URL, HA_TOKEN
 class DataLoader:
     """Klasse voor het inladen en beheren van historische data."""
 
-    def __init__(self):
+    def __init__(self, cache_only: bool = False):
         """Initialiseer de DataLoader met configuratie."""
         self.cache_dir = Path(CACHE_DIR)
         self.cache_enabled = CACHE_ENABLED
+        self.cache_only = cache_only
 
         # Zorg dat cache directory bestaat
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -68,8 +74,10 @@ class DataLoader:
 
             try:
                 response = requests.get(url, headers=headers, timeout=30)
-                if response.status_code == 200 and response.json():
-                    df = pd.DataFrame(response.json()[0])
+                response.raise_for_status()
+                payload = response.json()
+                if payload and payload[0]:
+                    df = pd.DataFrame(payload[0])
                     df['last_changed'] = pd.to_datetime(df['last_changed'], format='ISO8601')
                     df.set_index('last_changed', inplace=True)
                     df['state'] = pd.to_numeric(df['state'], errors='coerce')
@@ -78,9 +86,12 @@ class DataLoader:
                     raw_diff = df['state'].diff().fillna(0)
                     raw_diff[raw_diff < 0] = 0  # Negatieve waarden negeren (resetten van sensoren)
                     all_hourly_data.append(raw_diff.resample('1h').sum())
-            except Exception as e:
-                print(f"Fout bij ophalen data voor {entity_id}: {e}")
-                pass
+            except requests.RequestException as e:
+                raise DataFetchError(f"Fout bij ophalen data voor {entity_id}: {e}") from e
+            except (ValueError, KeyError, IndexError) as e:
+                raise DataFetchError(
+                    f"Ongeldig antwoord van Home Assistant voor {entity_id}: {e}"
+                ) from e
 
             current_start = current_end
 
@@ -109,13 +120,19 @@ class DataLoader:
                    f"filter_entity_id={entity_id}&end_time={current_end.isoformat()}&minimal_response=1")
             try:
                 response = requests.get(url, headers=headers, timeout=30)
-                if response.status_code == 200 and response.json():
-                    df = pd.DataFrame(response.json()[0])
+                response.raise_for_status()
+                payload = response.json()
+                if payload and payload[0]:
+                    df = pd.DataFrame(payload[0])
                     df['last_changed'] = pd.to_datetime(df['last_changed'], format='ISO8601')
                     df.set_index('last_changed', inplace=True)
                     parts.append(df['state'].astype(str))
-            except Exception as e:
-                print(f"Fout bij ophalen status voor {entity_id}: {e}")
+            except requests.RequestException as e:
+                raise DataFetchError(f"Fout bij ophalen status voor {entity_id}: {e}") from e
+            except (ValueError, KeyError, IndexError) as e:
+                raise DataFetchError(
+                    f"Ongeldig antwoord van Home Assistant voor {entity_id}: {e}"
+                ) from e
             current_start = current_end
 
         if not parts:
@@ -154,13 +171,27 @@ class DataLoader:
         end_str = end_date.strftime('%Y-%m-%d')
 
         url = f"https://api.energy-charts.info/price?bzn=NL&start={start_str}&end={end_str}"
-        try:
-            data = requests.get(url).json()
-            timestamps = pd.to_datetime(data['unix_seconds'], unit='s', utc=True).tz_convert('Europe/Amsterdam')
-            return pd.DataFrame({'price_kwh': np.array(data['price']) / 1000.0}, index=timestamps)
-        except Exception as e:
-            print(f"Fout bij ophalen prijzen: {e}")
-            return pd.DataFrame()
+        last_error: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                response = requests.get(url, timeout=30)
+                response.raise_for_status()
+                if not response.text.strip():
+                    raise ValueError("lege response")
+                data = response.json()
+                if not isinstance(data, dict) or 'unix_seconds' not in data or 'price' not in data:
+                    raise ValueError("onverwacht antwoordformaat")
+                timestamps = pd.to_datetime(
+                    data['unix_seconds'], unit='s', utc=True
+                ).tz_convert('Europe/Amsterdam')
+                return pd.DataFrame(
+                    {'price_kwh': np.array(data['price']) / 1000.0}, index=timestamps
+                )
+            except (requests.RequestException, ValueError) as e:
+                last_error = e
+                if attempt < 2:
+                    time.sleep(attempt + 1)
+        raise DataFetchError(f"Kon energieprijzen niet ophalen: {last_error}") from last_error
 
     def get_cache_filename(self, data_type: str, start_date: datetime, end_date: datetime) -> Path:
         """Genereer een cache bestandsnaam voor een specifiek datatype en periode.
@@ -274,27 +305,34 @@ class DataLoader:
         - Dekking wordt afgeleid uit de datumranges in de bestandsnamen.
         - Elk opgehaald gat wordt als apart cachebestand weggeschreven, met de
           *gevraagde* range in de naam.
-        - Er wordt niets opgehaald dichter dan ~1 uur bij nu (recente data kan nog
-          binnendruppelen).
+        - Er wordt niets opgehaald dichter dan ~24 uur bij nu (recente data en
+          day-ahead prijzen kunnen nog binnendruppelen).
         """
         if not self.cache_enabled:
             return fetch_range(start_date, end_date)
 
         now_utc = datetime.now(tz=timezone.utc).replace(tzinfo=None)
-        end_date = min(end_date, now_utc - timedelta(hours=1))
+        end_date = min(end_date, now_utc - timedelta(hours=24))
         if end_date <= start_date:
             return fetch_range(start_date, end_date)
 
         covered = [(s, e) for s, e, _ in self._cached_intervals(data_type)]
         gaps = self._compute_gaps(start_date, end_date, covered)
 
-        # Vul ontbrekende periodes aan vanuit de API en cache ze afzonderlijk.
-        for gstart, gend in gaps:
-            print(f"Cache aanvullen ({data_type}): {gstart:%Y-%m-%d %H:%M} -> {gend:%Y-%m-%d %H:%M}")
-            # Kleine overlap vooraf zodat de eerste-uur-delta (diff) correct berekend wordt.
-            part = fetch_range(gstart - timedelta(days=1), gend)
-            part = self._slice_window(part, gstart, gend)
-            self.save_cached_data(part, data_type, gstart, gend)
+        if self.cache_only and gaps:
+            for gstart, gend in gaps:
+                print(
+                    f"Cache-only: ontbrekende periode overgeslagen ({data_type}): "
+                    f"{gstart:%Y-%m-%d %H:%M} -> {gend:%Y-%m-%d %H:%M}"
+                )
+        elif gaps:
+            # Vul ontbrekende periodes aan vanuit de API en cache ze afzonderlijk.
+            for gstart, gend in gaps:
+                print(f"Cache aanvullen ({data_type}): {gstart:%Y-%m-%d %H:%M} -> {gend:%Y-%m-%d %H:%M}")
+                # Kleine overlap vooraf zodat de eerste-uur-delta (diff) correct berekend wordt.
+                part = fetch_range(gstart - timedelta(days=1), gend)
+                part = self._slice_window(part, gstart, gend)
+                self.save_cached_data(part, data_type, gstart, gend)
 
         # Stel het eindresultaat samen uit alle overlappende caches (oud + nieuw).
         # Sorteer op (eind, start) zodat recentere data wint bij overlap.
@@ -309,6 +347,11 @@ class DataLoader:
                 print(f"Fout bij laden cache {f}: {ex}")
 
         if not frames:
+            if self.cache_only:
+                raise DataFetchError(
+                    f"Geen gecachte {data_type} beschikbaar voor "
+                    f"{start_date:%Y-%m-%d %H:%M} -> {end_date:%Y-%m-%d %H:%M}"
+                )
             return fetch_range(start_date, end_date)
 
         merged = pd.concat(frames)
@@ -330,6 +373,10 @@ class DataLoader:
         else:
             ev_charging = pd.Series(0.0, index=grid_import.index)
         prices = self.fetch_fraunhofer_prices(start_date, end_date)
+        if prices.empty:
+            raise DataFetchError(
+                f"Geen prijsdata ontvangen voor {start_date:%Y-%m-%d} -> {end_date:%Y-%m-%d}"
+            )
 
         df = pd.DataFrame({
             'grid_import': grid_import,
@@ -338,8 +385,12 @@ class DataLoader:
             'ev_charging': ev_charging,
         }).fillna(0)
 
-        if not prices.empty:
-            df = df.join(prices, how='left').ffill()
+        df = df.join(prices, how='left').ffill()
+        if df['price_kwh'].isna().all():
+            raise DataFetchError(
+                f"Prijsdata dekt de opgehaalde energiedata niet "
+                f"({start_date:%Y-%m-%d} -> {end_date:%Y-%m-%d})"
+            )
 
         df.index = pd.to_datetime(df.index, utc=True).tz_convert('Europe/Amsterdam')
         if sensor_enabled(EV_PLUG_STATUS_SENSOR):
@@ -355,13 +406,23 @@ class DataLoader:
 
         # Robuustheid: oudere caches zonder EV plug-status alsnog aanvullen.
         if sensor_enabled(EV_PLUG_STATUS_SENSOR) and 'ev_plugged' not in df.columns:
-            print("Cache upgraden: EV plug-status toevoegen...")
-            df = df.copy()
-            df['ev_plugged'] = self._fetch_ev_plugged_aligned(start_date, end_date, df.index)
+            if self.cache_only:
+                df = df.copy()
+                df['ev_plugged'] = 0
+            else:
+                print("Cache upgraden: EV plug-status toevoegen...")
+                df = df.copy()
+                df['ev_plugged'] = self._fetch_ev_plugged_aligned(start_date, end_date, df.index)
         elif 'ev_plugged' in df.columns:
             df['ev_plugged'] = df['ev_plugged'].fillna(0).astype(int)
         else:
             df['ev_plugged'] = 0
+
+        if df is None or df.empty:
+            raise DataFetchError(
+                f"Geen energiedata beschikbaar voor "
+                f"{start_date:%Y-%m-%d %H:%M} -> {end_date:%Y-%m-%d %H:%M}"
+            )
 
         return df
 
@@ -380,12 +441,8 @@ class DataLoader:
         """Haal de EV plug-status op en lijn uit op de gegeven uur-index (voor cache-upgrade)."""
         if not sensor_enabled(EV_PLUG_STATUS_SENSOR):
             return pd.Series(0, index=target_index, dtype=int)
-        try:
-            plug_state = self.fetch_ha_state_series(EV_PLUG_STATUS_SENSOR, start_date, end_date)
-            return self._align_plugged(plug_state, target_index)
-        except Exception as e:
-            print(f"Kon EV plug-status niet ophalen: {e}")
-            return pd.Series(0, index=target_index, dtype=int)
+        plug_state = self.fetch_ha_state_series(EV_PLUG_STATUS_SENSOR, start_date, end_date)
+        return self._align_plugged(plug_state, target_index)
 
     @staticmethod
     def _sensor_enabled(entity_id: str) -> bool:

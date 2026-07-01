@@ -54,8 +54,8 @@ class SimulationResult:
 class EnergySimulator:
     """Hoofdsimulatie-engine voor de thuisbatterij simulator."""
 
-    def __init__(self):
-        self.data_loader = DataLoader()
+    def __init__(self, cache_only: bool = False):
+        self.data_loader = DataLoader(cache_only=cache_only)
         self.data_processor = DataProcessor()
 
     def load_and_prepare_data(self, days_back: int = 365) -> pd.DataFrame:
@@ -746,6 +746,18 @@ class EnergySimulator:
                     pv_factor=opt['pv_factor'], pv_key=opt['pv_key'])
 
         has_pv_options = measured_pv or any(float(o.get('pv_extra_wp', 0) or 0) > 0 for o in options)
+        period_start = period_end = None
+        period_hours = 0
+        if not prepared_data.empty:
+            idx = prepared_data.index
+            t0 = pd.Timestamp(idx[0])
+            t1 = pd.Timestamp(idx[-1])
+            if t0.tzinfo is not None:
+                t0 = t0.tz_convert('Europe/Amsterdam')
+                t1 = t1.tz_convert('Europe/Amsterdam')
+            period_start = t0.strftime('%d-%m-%Y %H:%M')
+            period_end = t1.strftime('%d-%m-%Y %H:%M')
+            period_hours = len(idx)
         return {
             'labels': labels,
             'configs': configs,
@@ -769,6 +781,11 @@ class EnergySimulator:
                 'has_measured_pv': measured_pv,
                 'has_ev': ev_enabled,
                 'has_pv': has_pv_options,
+                'period_start': period_start,
+                'period_end': period_end,
+                'period_hours': period_hours,
+                'spot_price_source': 'api.energy-charts.info',
+                'spot_price_label': 'NL day-ahead spotprijs',
             },
         }
 

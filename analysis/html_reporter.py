@@ -23,10 +23,13 @@ from config import (
     FEEDIN_FEE_INCL_VAT,
     EV_MAX_CHARGE_RATE_KW,
     FIXED_RATE,
+    FIXED_FEED_IN_TARIFF,
     BATTERY_EOL_CAPACITY,
     BATTERY_CYCLE_LIFE,
     INVESTMENT_VAT_RECLAIMABLE,
     has_ev_charging,
+    dynamic_import_price,
+    dynamic_export_price,
 )
 
 # Korte aanduiding van de prijsbasis voor de investering (afhankelijk van of de BTW
@@ -549,11 +552,83 @@ buildRanking();
 """
 
     # -------------------------------------------------------------------------
-    # Pseudocode-uitleg van het batterijalgoritme
+    # Contracten & prijsopbouw
     # -------------------------------------------------------------------------
 
-    def _build_algorithm_section(self) -> str:
-        """Pseudocode van beide strategieën; alle drempels komen uit config.py."""
+    def _build_pricing_section(self) -> str:
+        """Toon de prijsformules van het vaste en dynamische referentiecontract."""
+        vat = f"{VAT_RATE:g}"
+        vat_pct = round((VAT_RATE - 1) * 100)
+        eb = f"{ENERGY_TAX_INCL_VAT:.4f}"
+        inkoop = f"{PURCHASE_FEE_INCL_VAT:.4f}"
+        verkoop = f"{FEEDIN_FEE_INCL_VAT:.4f}"
+        fixed_imp = f"{FIXED_RATE:.4f}"
+        fixed_exp = f"{FIXED_FEED_IN_TARIFF:.4f}"
+
+        spot_example = 0.10
+        ex_imp = dynamic_import_price(spot_example)
+        ex_exp = dynamic_export_price(spot_example)
+
+        fixed_formula = f"""importprijs  = {fixed_imp} €/kWh     # FIXED_RATE
+exportprijs = {fixed_exp} €/kWh     # FIXED_FEED_IN_TARIFF
+
+uurkosten = import × importprijs − export × exportprijs"""
+
+        dynamic_formula = f"""spot(u)     = beursprijs uur u (€/kWh, excl. BTW)
+
+importprijs(u) = spot(u) × {vat} + {eb} + {inkoop}
+               = spot(u) × {vat} + energiebelasting + inkoopvergoeding
+               # BTW-factor VAT_RATE ({vat_pct}%); heffingen incl. BTW, niet nogmaals × BTW
+
+exportprijs(u) = spot(u) × {vat} + {verkoop}
+               = spot(u) × {vat} + verkoopvergoeding
+               # geen energiebelasting op teruglevering
+
+uurkosten(u) = import(u) × importprijs(u) − export(u) × exportprijs(u)"""
+
+        return f"""
+            <div class="explainer-block" id="pricing">
+                <h3>Contracten &amp; prijsopbouw</h3>
+                <p>De simulatie rekent met twee referentiecontracten. Alle energiekosten in dit
+                   rapport volgen onderstaande formules (waarden uit <code>config.py</code>).
+                   <strong>Saldering is uitgeschakeld</strong> — import en export worden apart
+                   gewaardeerd.</p>
+                <div style="display:flex; gap:16px; flex-wrap:wrap;">
+                    <div class="scenario-card" style="border-left:4px solid #5b8fb0;">
+                        <h4>Vast contract</h4>
+                        <p>Vlak tarief, onafhankelijk van het uur. Gebruikt als referentie
+                           (<em>niets doen — vast</em>) en voor het EV-laadschema bij vast tarief.</p>
+                        <details class="algo-details">
+                            <summary>Toon formules</summary>
+                            <pre class="price-formula">{html.escape(fixed_formula)}</pre>
+                        </details>
+                    </div>
+                    <div class="scenario-card" style="border-left:4px solid #8E24AA;">
+                        <h4>Dynamisch contract</h4>
+                        <p>Uurprijzen op basis van de NL day-ahead spot (excl. BTW, via
+                           energy-charts.info). Gebruikt als baseline
+                           (<em>niets doen — dynamisch</em>) en voor alle batterijstrategieën.</p>
+                        <details class="algo-details">
+                            <summary>Toon formules</summary>
+                            <pre class="price-formula">{html.escape(dynamic_formula)}</pre>
+                        </details>
+                    </div>
+                </div>
+                <p class="insight"><strong>Rekenvoorbeeld dynamisch</strong> bij spot = €{spot_example:.2f}/kWh:
+                   import = {spot_example:.2f} × {vat} + {eb} + {inkoop} =
+                   <strong>€{ex_imp:.4f}/kWh</strong> &nbsp;|&nbsp;
+                   export = {spot_example:.2f} × {vat} + {verkoop} =
+                   <strong>€{ex_exp:.4f}/kWh</strong>.
+                   Het verschil komt vooral door de energiebelasting op import.</p>
+            </div>
+        """
+
+    # -------------------------------------------------------------------------
+    # Batterijstrategieën (uitleg + pseudocode)
+    # -------------------------------------------------------------------------
+
+    def _build_battery_strategies_section(self, baseline_pv: str) -> str:
+        """Uitleg en pseudocode van de drie batterijstrategieën (en optioneel EV)."""
         eff = BATTERY_ROUND_TRIP_EFFICIENCY
         min_soc = BATTERY_MIN_SOC_PERCENT
         vat = f"{VAT_RATE:g}"
@@ -703,45 +778,64 @@ voor elke sessie:
 # Zonder ev_plugged-data: terugval op laden in het venster 18:00-07:00
 # (goedkoopste uren eerst); beide schema's zijn dan gelijk."""
 
-        ev_card = ""
+        ev_section = ""
+        ev_strategy_note = ""
         if has_ev_charging():
-            ev_card = f"""
-            <div class="algo-card" style="border-left:4px solid #F9A825;">
-                <h3>🚗 EV-laadalgoritme</h3>
-                <p>Het laden van de auto wordt per laadsessie ingepland. Bij een
-                   <strong>dynamisch contract</strong> verschuift het laden naar de
-                   goedkoopste uren binnen de sessie; bij een <strong>vast contract</strong>
-                   is er geen prijsprikkel en wordt direct bij het inpluggen geladen.
-                   De totale geladen energie per sessie is in alle scenario's gelijk.</p>
-                <details class="algo-details">
-                    <summary>Toon pseudocode</summary>
-                    <pre class="algo">{html.escape(ev_code)}</pre>
-                </details>
+            ev_strategy_note = """
+                <p>EV-laden wordt als een <strong>vast, vooraf ingepland schema</strong> meegenomen in de
+                   energiebalans. De batterijstrategie stuurt alleen de thuisbatterij aan en optimaliseert
+                   niet mee voor het opladen van de auto.</p>"""
+            ev_section = f"""
+            <div class="explainer-block" id="ev-charging">
+                <h3>EV-laadplanning</h3>
+                <p>Het laden van de auto staat los van de batterijstrategieën: per laadsessie
+                   wordt de gemeten energiebehoefte over de uren van die sessie verdeeld.
+                   Bij een <strong>dynamisch contract</strong> verschuift het laden naar de
+                   goedkoopste uren; bij een <strong>vast contract</strong> wordt direct bij
+                   het inpluggen geladen. De totale energie per sessie is in alle scenario's gelijk.</p>
+                <p class="insight"><strong>Aannames:</strong> we gaan ervan uit dat de thuisbatterij
+                   <strong>te klein is om de laadkosten van de EV merkbaar te beïnvloeden</strong>
+                   — eventuele besparing op EV-laden door een grotere batterij valt buiten deze analyse.
+                   Daarnaast nemen we aan dat de laadpaal <strong>goed load-balanced</strong> is
+                   (eigen groep/beveiliging), zodat het batterij-algoritme geen rekening hoeft te houden
+                   met gelijktijdige piekbelasting van omvormer en laadpaal.</p>
+                <div class="algo-card" style="border-left:4px solid #F9A825;">
+                    <details class="algo-details">
+                        <summary>Toon pseudocode</summary>
+                        <pre class="algo">{html.escape(ev_code)}</pre>
+                    </details>
+                </div>
             </div>"""
 
-        return f"""
-        <div class="section" id="algorithm">
-            <h2>🧠 Het batterijalgoritme (pseudocode)</h2>
-            <p><strong>Overschotopslag</strong> draait een eenvoudige uur-voor-uur vuistregel;
-               <strong>Zelfvoorziening</strong> en <strong>Prijsarbitrage</strong> lossen een
-               echte kostenoptimalisatie op (lineair programma met perfecte vooruitblik). Alle
-               waarden hieronder komen rechtstreeks uit <code>config.py</code> — er staan geen
-               vaste getallen in de code zelf.</p>
+        strategies_html = f"""
+            <div class="explainer-block" id="strategies">
+                <h3>De drie batterijstrategieën</h3>
+                <p>Alle drie gaan uit van een <strong>dynamisch contract mét thuisbatterij</strong>
+                   en verschillen alleen in hoe de batterij wordt aangestuurd.
+                   <strong>Overschotopslag</strong> volgt een eenvoudige uur-voor-uur vuistregel;
+                   <strong>Zelfvoorziening</strong> en <strong>Prijsarbitrage</strong> lossen een
+                   lineaire kostenoptimalisatie op (perfecte vooruitblik). Pseudocode en parameters
+                   komen rechtstreeks uit <code>config.py</code>.</p>{ev_strategy_note}
+                <p class="insight">Alle besparingen en terugverdientijden worden vergeleken met
+                   <strong>"niets doen"</strong>: een dynamisch contract met {baseline_pv} en geen batterij.
+                   Saldering is uitgeschakeld conform de wet (2027).</p>
             <div class="algo-card" style="border-left:4px solid steelblue;">
-                <h3>🔋 Overschotopslag</h3>
-                <p>Maximaliseert eigen verbruik van zonne-energie. Reageert uitsluitend op
-                   PV-overschot en tekort — <strong>geen prijsdrempels</strong>.</p>
+                <h4>🔋 Overschotopslag</h4>
+                <p>Slaat overdag zonne-overschot op voor gebruik later op de dag — puur op
+                   energiebalans, <strong>zonder prijslogica</strong>. Maximaliseert eigen verbruik
+                   van zonne-energie; <strong>hoger zelfverbruik</strong> betekent minder
+                   afhankelijkheid van het net.</p>
                 <details class="algo-details">
                     <summary>Toon pseudocode</summary>
                     <pre class="algo">{html.escape(battery_code)}</pre>
                 </details>
             </div>
             <div class="algo-card" style="border-left:4px solid #7e57c2;">
-                <h3>🔆 Zelfvoorziening</h3>
-                <p>Strafpunten op het net-aansluitpunt: import én export tellen altijd
-                   positief. Doet <strong>onvermijdelijke import zo goedkoop mogelijk</strong>
-                   (mag uit het net laden voor eigen verbruik) en verkoopt
-                   <strong>onvermijdelijk overschot op de duurste uren</strong> — maar
+                <h4>🔆 Zelfvoorziening</h4>
+                <p>Minimaliseert net-uitwisseling via strafpunten op het net-aansluitpunt:
+                   import én export tellen altijd positief. Doet <strong>onvermijdelijke import
+                   zo goedkoop mogelijk</strong> (mag uit het net laden voor eigen verbruik) en
+                   verkoopt <strong>onvermijdelijk overschot op de duurste uren</strong> — maar
                    importeert <strong>nooit om te kunnen verkopen</strong> (geen arbitrage).</p>
                 <details class="algo-details">
                     <summary>Toon pseudocode</summary>
@@ -749,18 +843,38 @@ voor elke sessie:
                 </details>
             </div>
             <div class="algo-card" style="border-left:4px solid mediumseagreen;">
-                <h3>💹 Prijsarbitrage</h3>
-                <p>Volledige kostenoptimalisatie: kiest vrij tussen import, export, laden en
-                   ontladen om de jaarrekening te minimaliseren. Laadt goedkoop bij, dekt dure
-                   import af én <strong>verkoopt op prijspieken</strong> wanneer de zon de
-                   batterij daarna weer vult — alleen als het na round-trip-verlies
-                   <strong>én slijtagekosten</strong> loont.</p>
+                <h4>💹 Prijsarbitrage</h4>
+                <p>Volledig kosten-geoptimaliseerd: kiest vrij tussen import, export, laden en
+                   ontladen om de jaarrekening te minimaliseren. Mag ook <strong>goedkoop uit het
+                   net laden</strong> om op prijspieken te verkopen — <strong>financieel optimaal</strong>
+                   onder perfecte vooruitblik (bovengrens van wat haalbaar is).</p>
                 <details class="algo-details">
                     <summary>Toon pseudocode</summary>
                     <pre class="algo">{html.escape(arbitrage_code)}</pre>
                 </details>
             </div>
-            {ev_card}
+            </div>
+        """
+
+        return strategies_html + ev_section
+
+    def _build_explanation_section(self, baseline_pv: str) -> str:
+        """Bundel prijsopbouw, strategieën en algoritme onder één uitklapbare kop."""
+        ev_note = " en hoe EV-laden wordt ingepland" if has_ev_charging() else ""
+        return f"""
+        <div class="section" id="uitleg">
+            <details class="explainer-details">
+                <summary class="explainer-summary">
+                    <span class="explainer-title">Uitleg</span>
+                    <span class="explainer-tagline">Hoe vaste en dynamische contracten worden
+                    geprijsd, en hoe de drie batterijstrategieën werken{ev_note}
+                    (inclusief pseudocode).</span>
+                </summary>
+                <div class="explainer-body">
+                    {self._build_pricing_section()}
+                    {self._build_battery_strategies_section(baseline_pv)}
+                </div>
+            </details>
         </div>
         """
 
@@ -768,41 +882,40 @@ voor elke sessie:
     # Volledige pagina
     # -------------------------------------------------------------------------
 
+    @staticmethod
+    def _build_report_meta(detail: Optional[Dict]) -> str:
+        """Kopregel met bronnen en simulatieperiode."""
+        generated = datetime.now().strftime('%Y-%m-%d %H:%M')
+        spot_url = 'https://api.energy-charts.info/'
+        assumptions = (detail or {}).get('assumptions', {})
+        spot_label = assumptions.get('spot_price_label', 'NL day-ahead spotprijs')
+        period_start = assumptions.get('period_start')
+        period_end = assumptions.get('period_end')
+        period_hours = assumptions.get('period_hours')
+
+        period_html = ""
+        if period_start and period_end:
+            hours_note = f" ({period_hours:,} uur)".replace(',', '.') if period_hours else ""
+            period_html = (
+                f"Periode: <strong>{html.escape(period_start)}</strong> – "
+                f"<strong>{html.escape(period_end)}</strong>{hours_note}"
+            )
+
+        parts = [
+            f"Gegenereerd op {generated}",
+            "Energiedata: Home Assistant",
+            f'Spotprijzen: <a href="{spot_url}" target="_blank" rel="noopener">'
+            f'energy-charts.info</a> ({html.escape(spot_label)})',
+            period_html,
+        ]
+        return ' &nbsp;|&nbsp; '.join(p for p in parts if p)
+
     def _create_html_content(self, ranking_df: Optional[pd.DataFrame],
                              detail: Optional[Dict]) -> str:
         """Bouwt de volledige HTML pagina."""
 
         has_meas_pv = detail.get('assumptions', {}).get('has_measured_pv', True) if detail else True
         baseline_pv = "de huidige PV" if has_meas_pv else "geen bestaande PV (alleen hypothetische PV uit de CSV)"
-        scenario_guide = f"""
-        <div class="section">
-            <h2>Leesgids: de drie strategieën</h2>
-            <p>Alle drie de strategieën gaan uit van een dynamisch contract mét thuisbatterij;
-               ze verschillen alleen in <strong>hoe</strong> de batterij wordt aangestuurd.</p>
-            <div style="display:flex; gap:16px; flex-wrap:wrap;">
-                <div class="scenario-card" style="border-left:4px solid steelblue;">
-                    <h3>🔋 Overschotopslag</h3>
-                    <p>Slaat overdag zonne-overschot op voor gebruik in de avond, puur op vuistregel.
-                    <strong>Hoger zelfverbruik</strong> = minder afhankelijkheid van het net.</p>
-                </div>
-                <div class="scenario-card" style="border-left:4px solid #7e57c2;">
-                    <h3>🔆 Zelfvoorziening</h3>
-                    <p>Minimaliseert net-uitwisseling: onvermijdelijke import zo goedkoop mogelijk
-                    (mag uit het net laden voor eigen verbruik), onvermijdelijk overschot verkocht op
-                    de duurste uren. Importeert <strong>nooit om te verkopen</strong> — geen arbitrage.</p>
-                </div>
-                <div class="scenario-card" style="border-left:4px solid mediumseagreen;">
-                    <h3>💹 Prijsarbitrage</h3>
-                    <p>Volledig kosten-geoptimaliseerd. Mag ook <strong>goedkoop uit het net laden</strong>
-                    om op prijspieken te verkopen. <strong>Financieel optimaal</strong>
-                    (perfecte vooruitblik = bovengrens).</p>
-                </div>
-            </div>
-            <p class="insight">Alle besparingen en terugverdientijden worden vergeleken met
-               <strong>"niets doen"</strong>: een dynamisch contract met {baseline_pv} en geen batterij.
-               Saldering is uitgeschakeld conform de wet (2027).</p>
-        </div>
-        """
 
         # Aankoopadvies: hoogste jaarlijks rendement (genormaliseerd op investering,
         # degradatie-bewust). Zo wint een dure optie niet alleen door iets meer absolute
@@ -846,7 +959,8 @@ voor elke sessie:
                 </div>"""
 
         ranking_section = self._build_ranking_section(ranking_df)
-        algorithm_section = self._build_algorithm_section()
+        explanation_section = self._build_explanation_section(baseline_pv)
+        report_meta = self._build_report_meta(detail)
 
         explorer_section = data_script = explorer_js = ""
         if detail is not None and detail.get('configs'):
@@ -858,13 +972,28 @@ voor elke sessie:
         body { font-family:'Segoe UI', Tahoma, Verdana, sans-serif; line-height:1.6; color:#333;
                max-width:1200px; margin:0 auto; padding:20px; background:#f4f6f8; }
         h1, h2, h3 { color:#2c3e50; }
+        .report-meta { color:#666; font-size:0.82rem; line-height:1.5; margin-top:-8px; }
         .section { background:white; border-radius:8px; padding:24px; margin-bottom:28px;
                    box-shadow:0 4px 10px rgba(0,0,0,0.06); }
         .chart-wrap { background:#fff; border:1px solid #eee; border-radius:8px; padding:12px;
                       margin:18px 0; }
         .scenario-card { flex:1; min-width:220px; background:#f8f9fa; padding:16px;
                          border-radius:8px; border-left:4px solid #ccc; }
-        .scenario-card h3 { margin-top:0; font-size:1rem; }
+        .scenario-card h3, .scenario-card h4 { margin-top:0; font-size:1rem; }
+        .algo-card h3, .algo-card h4 { margin-top:0; font-size:1rem; }
+        .explainer-details { margin:0; }
+        .explainer-summary { cursor:pointer; list-style:none; display:block; padding:4px 0 8px; }
+        .explainer-summary::-webkit-details-marker { display:none; }
+        .explainer-title { display:block; font-size:1.5rem; font-weight:700; color:#2c3e50;
+                            margin-bottom:6px; }
+        .explainer-title::before { content:'▸ '; font-size:0.85em; color:#5b8fb0; }
+        .explainer-details[open] .explainer-title::before { content:'▾ '; }
+        .explainer-tagline { display:block; font-size:0.95rem; font-weight:400; color:#5a6a7a;
+                             line-height:1.5; max-width:900px; }
+        .explainer-body { padding-top:8px; border-top:1px solid #e8edf2; margin-top:8px; }
+        .explainer-block { margin-bottom:32px; }
+        .explainer-block:last-child { margin-bottom:0; }
+        .explainer-block > h3 { margin-top:0; color:#2c3e50; }
         .recommendation { background:#e8f5e9; padding:20px; border-left:5px solid #4caf50;
                           margin:20px 0; border-radius:4px; }
         .insight { background:#e3f2fd; padding:14px 18px; border-radius:4px;
@@ -924,6 +1053,10 @@ voor elke sessie:
         pre.algo { background:#1e272e; color:#e7eef3; padding:16px 18px; border-radius:6px;
                    overflow-x:auto; font-family:'Consolas','SF Mono',Menlo,monospace;
                    font-size:0.82rem; line-height:1.5; white-space:pre; }
+        pre.price-formula { background:#f4f6f8; color:#2c3e50; padding:12px 14px;
+                            border-radius:6px; border:1px solid #dde3ea; margin:10px 0 0;
+                            overflow-x:auto; font-family:'Consolas','SF Mono',Menlo,monospace;
+                            font-size:0.82rem; line-height:1.5; white-space:pre; }
         """
 
         return f"""<!DOCTYPE html>
@@ -938,13 +1071,11 @@ voor elke sessie:
 </head>
 <body>
     <h1>Thuisbatterij Simulatie &amp; Investeringsadvies</h1>
-    <p style="color:#666;">Gegenereerd op {datetime.now().strftime('%Y-%m-%d %H:%M')} &nbsp;|&nbsp;
-       Gebaseerd op uw eigen Home Assistant energiedata</p>
+    <p class="report-meta">{report_meta}</p>
 
     {recommendation}
     {ranking_section}
-    {scenario_guide}
-    {algorithm_section}
+    {explanation_section}
     {explorer_section}
 
     {data_script}
