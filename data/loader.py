@@ -25,9 +25,14 @@ from config import (
     PV_PRODUCTION_SENSOR,
     EV_CHARGING_SENSOR,
     EV_PLUG_STATUS_SENSOR,
+    GRID_IMPORT_ENERGY_FACTOR,
+    GRID_EXPORT_ENERGY_FACTOR,
+    PV_PRODUCTION_ENERGY_FACTOR,
+    EV_CHARGING_ENERGY_FACTOR,
     CACHE_ENABLED,
     CACHE_DIR,
     sensor_enabled,
+    energy_to_kwh,
 )
 from authconfig import HA_URL, HA_TOKEN
 
@@ -358,14 +363,26 @@ class DataLoader:
         """Haal energiedata + prijzen voor één periode op uit Home Assistant / prijs-API."""
         print("Bezig met ophalen van energiedata uit Home Assistant...")
 
-        grid_import = self.fetch_ha_data(GRID_IMPORT_SENSOR, start_date, end_date)
-        grid_export = self.fetch_ha_data(GRID_EXPORT_SENSOR, start_date, end_date)
+        grid_import = energy_to_kwh(
+            self.fetch_ha_data(GRID_IMPORT_SENSOR, start_date, end_date),
+            GRID_IMPORT_ENERGY_FACTOR,
+        )
+        grid_export = energy_to_kwh(
+            self.fetch_ha_data(GRID_EXPORT_SENSOR, start_date, end_date),
+            GRID_EXPORT_ENERGY_FACTOR,
+        )
         if sensor_enabled(PV_PRODUCTION_SENSOR):
-            pv_production = self.fetch_ha_data(PV_PRODUCTION_SENSOR, start_date, end_date) / 1000.0
+            pv_production = energy_to_kwh(
+                self.fetch_ha_data(PV_PRODUCTION_SENSOR, start_date, end_date),
+                PV_PRODUCTION_ENERGY_FACTOR,
+            )
         else:
             pv_production = pd.Series(0.0, index=grid_import.index)
         if sensor_enabled(EV_CHARGING_SENSOR):
-            ev_charging = self.fetch_ha_data(EV_CHARGING_SENSOR, start_date, end_date)
+            ev_charging = energy_to_kwh(
+                self.fetch_ha_data(EV_CHARGING_SENSOR, start_date, end_date),
+                EV_CHARGING_ENERGY_FACTOR,
+            )
         else:
             ev_charging = pd.Series(0.0, index=grid_import.index)
         prices = self.fetch_fraunhofer_prices(start_date, end_date)

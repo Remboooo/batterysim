@@ -90,13 +90,21 @@ INVESTMENT_VAT_RECLAIMABLE = True
 GRID_IMPORT_SENSOR = "sensor.YOUR_GRID_IMPORT_TODAY"
 GRID_EXPORT_SENSOR = "sensor.YOUR_GRID_EXPORT_TODAY"
 # Optioneel: None of "" om over te slaan (geen bestaande PV; alleen hypothetische
-# toevoegingen uit de hardware-CSV). Wh dagteller -> /1000 = kWh.
+# toevoegingen uit de hardware-CSV).
 PV_PRODUCTION_SENSOR: Optional[str] = "sensor.YOUR_PV_ENERGY_TODAY"
 # Optioneel: None of "" als je geen EV hebt — EV-grafieken en -algoritme verdwijnen
 # dan uit het rapport.
 EV_CHARGING_SENSOR: Optional[str] = "sensor.YOUR_EV_ENERGY_TODAY"
 # Optioneel: None of "" — alleen relevant als EV_CHARGING_SENSOR is ingesteld.
 EV_PLUG_STATUS_SENSOR: Optional[str] = "sensor.YOUR_EV_PLUG_STATUS"
+
+# Omrekening cumulatieve teller → kWh per uur: kWh = uur_delta × FACTOR / 1000
+#   Wh-teller  → FACTOR = 1
+#   kWh-teller → FACTOR = 1000
+GRID_IMPORT_ENERGY_FACTOR = 1000
+GRID_EXPORT_ENERGY_FACTOR = 1000
+PV_PRODUCTION_ENERGY_FACTOR = 1
+EV_CHARGING_ENERGY_FACTOR = 1000
 
 # Simulatieconfiguratie
 SIMULATION_DAYS = 365  # Aantal dagen voor simulatie
@@ -134,6 +142,16 @@ def sensor_enabled(entity_id: Optional[Union[str, object]]) -> bool:
     if entity_id is None:
         return False
     return bool(str(entity_id).strip())
+
+
+def energy_to_kwh(hourly_delta, factor: float = 1000):
+    """Zet uurlijkse energie-delta uit HA om naar kWh.
+
+    ``hourly_delta`` komt uit de diff van een cumulatieve dagteller.
+    ``factor``: 1000 als de teller in kWh staat, 1 als de teller in Wh staat.
+    Werkt met floats, numpy-arrays en pandas-Series.
+    """
+    return hourly_delta * float(factor) / 1000.0
 
 
 def has_current_pv() -> bool:

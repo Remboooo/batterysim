@@ -20,8 +20,9 @@ energy-charts.info ┘   (fetch+cache)     (clean + oracles)     (battery + €)
    - Pulls per-sensor history from the HA REST API in 10-day chunks, converts
      cumulative daily counters into hourly deltas (resetting at the daily
      rollover), and resamples to 1-hour resolution. **All energy sensors must be
-     cumulative daily counters** (kWh/Wh that reset at midnight) — incl. PV
-     (`sensor.solaredge_energy_today`, Wh → kWh). Do *not* use an instantaneous
+     cumulative daily counters** (kWh/Wh that reset at midnight) — incl. PV.
+     Set `*_ENERGY_FACTOR` per sensor (`kWh = uur_delta × FACTOR / 1000`: 1000 for
+     kWh counters, 1 for Wh). Do *not* use an instantaneous
      power sensor (e.g. `solaredge_current_power`, W); diffing it yields garbage.
    - Pulls NL day-ahead spot prices from `api.energy-charts.info` (€/kWh).
    - **Incremental caching** (`_load_incremental`): coverage is derived from the

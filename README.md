@@ -31,6 +31,9 @@ The simulator needs **cumulative daily energy counters** from Home Assistant
 (kWh/Wh, reset at midnight). Look up entity IDs in Home Assistant under
 *Developer tools → States*, or in your energy dashboard integration settings.
 
+Per sensor, set `*_ENERGY_FACTOR` in `config.py` so hourly deltas become kWh:
+`kWh = uur_delta × FACTOR / 1000` — use **1000** for kWh counters, **1** for Wh.
+
 ### Required
 
 | Setting | Purpose |
@@ -45,6 +48,7 @@ The simulator needs **cumulative daily energy counters** from Home Assistant
 | `PV_PRODUCTION_SENSOR` + `PV_CURRENT_WP` | Measured PV production and installed peak (Wp) | No existing PV in the simulation; only hypothetical PV additions from the hardware CSV are modelled (synthetic profile). |
 | `EV_CHARGING_SENSOR` | EV energy charged today | EV is excluded from simulation and report charts. |
 | `EV_PLUG_STATUS_SENSOR` | Plug-in/out status | Fallback schedule 18:00–07:00 (only when `EV_CHARGING_SENSOR` is set). |
+| `*_ENERGY_FACTOR` | Unit conversion to kWh (`× FACTOR / 1000`) | `1000` for kWh counters, `1` for Wh counters. |
 
 Set optional sensors to `None` or `""` in [`config.py`](config.py) to skip them.
 
