@@ -11,6 +11,10 @@ import sys
 import webbrowser
 from pathlib import Path
 
+from setup_check import require_local_config
+
+require_local_config()
+
 from config import (
     BATTERY_CAPACITY_KWH,
     BATTERY_MAX_CHARGE_RATE_KW,

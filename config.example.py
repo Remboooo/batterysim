@@ -1,11 +1,14 @@
-"""
-Configuratiebestand voor de thuisbatterij simulator.
+"""Template for simulator configuration.
 
-Dit bestand bevat alle configureerbare parameters voor de simulatie,
-waaronder batterijspecificaties, contractgegevens, en Home Assistant sensoren.
+Copy this file to ``config.py`` and fill in your own sensor IDs, tariffs, and
+settings. ``config.py`` is gitignored so your Home Assistant entity names never
+land in version control.
+
+Use cumulative daily energy counters (kWh/Wh, reset at midnight) for all
+energy sensors. See README.md for details.
 """
 
-from typing import List, Optional, Union
+from typing import Optional, Union
 
 # Batterijconfiguratie
 BATTERY_CAPACITY_KWH = 5.0  # Batterijcapaciteit in kWh

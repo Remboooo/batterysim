@@ -80,14 +80,18 @@ python3 -m venv venv
 venv/bin/pip install -r requirements.txt
 ```
 
-### 2. Home Assistant credentials
+### 2. Local configuration (credentials + sensors)
+
+Copy the two example files and fill in your own values. Both are gitignored.
 
 ```powershell
 copy authconfig.example.py authconfig.py   # Windows
+copy config.example.py config.py
 # cp authconfig.example.py authconfig.py   # macOS/Linux
+# cp config.example.py config.py
 ```
 
-Edit `authconfig.py`:
+**`authconfig.py`** — Home Assistant URL and token:
 
 ```python
 HA_URL = "https://homeassistant.example.com"   # no trailing slash
@@ -96,29 +100,28 @@ HA_TOKEN = "your-long-lived-access-token"
 
 Create the token in Home Assistant: *Profile → Security → Long-lived access tokens*.
 
-`authconfig.py` is gitignored and never committed.
+**`config.py`** — sensors, tariffs, and simulation settings. At minimum, set
+`GRID_IMPORT_SENSOR` and `GRID_EXPORT_SENSOR` to your own entity IDs. Configure
+PV and EV sensors only if you want them included (see table at the top).
 
-### 3. Point the simulator at your sensors
+If either file is missing, `main.py` prints a short message and exits — see
+*First-time setup* in this README.
 
-Edit [`config.py`](config.py). At minimum, set `GRID_IMPORT_SENSOR` and
-`GRID_EXPORT_SENSOR` to your own entity IDs. Configure PV and EV sensors only if
-you want them included (see table above).
-
-### 4. Define hardware options to compare
+### 3. Define hardware options to compare
 
 Edit [`battery_options.csv`](battery_options.csv). The bundled file contains
 **example** packages (Dutch webshop links) — replace them with your own candidates.
 
 See [Hardware CSV](#hardware-csv-battery_optionscsv) below for the column format.
 
-### 5. Tune contract pricing (optional)
+### 4. Tune contract pricing (optional)
 
 All energy tariffs live in [`config.py`](config.py) — fixed rate, dynamic import/
 export price build-up (VAT, energy tax, supplier fees), and whether purchase VAT on
 the battery is reclaimable. Defaults model a typical Dutch dynamic contract (e.g.
 Frank Energie); change them to match your supplier.
 
-### 6. Run
+### 5. Run
 
 ```powershell
 venv\Scripts\python main.py
@@ -286,10 +289,10 @@ Overschotopslag path and documented in the report pseudocode. LP strategies
 
 ```
 main.py                  Entry point
-config.py                All parameters and sensor IDs
+config.example.py        Template — copy to config.py (gitignored)
 hardware.py              Parse battery_options.csv into combinations
 battery_options.csv      Your candidate hardware (editable)
-authconfig.py            HA credentials (gitignored — create from example)
+authconfig.example.py    Template — copy to authconfig.py (gitignored)
 
 data/loader.py           Fetch + cache HA history and spot prices
 data/processor.py        Clean data, schedule EV charging, price oracles
@@ -302,6 +305,8 @@ inspect_cache.py         Peek into a cached pickle
 docs/ARCHITECTURE.md     Design deep-dive and caveats
 ```
 
+Local files you create (never committed): `authconfig.py`, `config.py`.
+
 ---
 
 ## Publishing / security
@@ -313,8 +318,9 @@ docs/ARCHITECTURE.md     Design deep-dive and caveats
    now gitignored, the old blobs remain in history. **Rotate your HA token** before
    publishing, then scrub history (see below).
 
-2. **Current tree is sanitized** — `config.py` uses placeholder sensor IDs; real
-   credentials belong only in local `authconfig.py`.
+2. **Current tree is sanitized** — only `authconfig.example.py` and
+   `config.example.py` are in git; your real `authconfig.py` and `config.py` stay
+   local and gitignored.
 
 3. **Generated reports** (`simulatie_rapport_*.html`) and **cache** (`data/cache/`) are gitignored and
    contain your personal energy data — do not commit them.
@@ -337,7 +343,7 @@ git branch -M main
 
 ```bash
 pip install git-filter-repo
-git filter-repo --path authconfig.py --invert-paths --force
+git filter-repo --path authconfig.py --path config.py --invert-paths --force
 # then rotate your HA token anyway
 ```
 
