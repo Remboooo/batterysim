@@ -98,13 +98,6 @@ EV_CHARGING_SENSOR: Optional[str] = "sensor.YOUR_EV_ENERGY_TODAY"
 # Optioneel: None of "" — alleen relevant als EV_CHARGING_SENSOR is ingesteld.
 EV_PLUG_STATUS_SENSOR: Optional[str] = "sensor.YOUR_EV_PLUG_STATUS"
 
-# Optionele sensoren — niet gebruikt door de kernsimulatie; laat leeg ("") om
-# het ophalen over te slaan. Handig als je ze later wilt analyseren.
-PRESENCE_GLOBAL_SENSOR = ""
-PERSON_1_SENSOR = ""
-PERSON_2_SENSOR = ""
-WEATHER_SENSOR = ""
-
 # Simulatieconfiguratie
 SIMULATION_DAYS = 365  # Aantal dagen voor simulatie
 TIME_RESOLUTION_MINUTES = 60  # Tijdresolutie in minuten

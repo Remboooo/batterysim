@@ -45,7 +45,6 @@ The simulator needs **cumulative daily energy counters** from Home Assistant
 | `PV_PRODUCTION_SENSOR` + `PV_CURRENT_WP` | Measured PV production and installed peak (Wp) | No existing PV in the simulation; only hypothetical PV additions from the hardware CSV are modelled (synthetic profile). |
 | `EV_CHARGING_SENSOR` | EV energy charged today | EV is excluded from simulation and report charts. |
 | `EV_PLUG_STATUS_SENSOR` | Plug-in/out status | Fallback schedule 18:00–07:00 (only when `EV_CHARGING_SENSOR` is set). |
-| `PRESENCE_GLOBAL_SENSOR`, `PERSON_*_SENSOR`, `WEATHER_SENSOR` | Presence / weather | Not fetched; not used by the core simulation. |
 
 Set optional sensors to `None` or `""` in [`config.py`](config.py) to skip them.
 

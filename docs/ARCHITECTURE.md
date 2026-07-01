@@ -217,15 +217,12 @@ bound**, not a guarantee.
   prices/solar of the whole horizon. A real controller only has *forecasts*, so the
   real-world LP savings will be meaningfully lower — treat the LP figures (and
   especially arbitrage) as a ceiling.
-- **Past year ≈ next year.** Prices, consumption, weather, and EV usage are
-  assumed to repeat. No price-trend or behavior modeling.
+- **Past year ≈ next year.** Prices, consumption, and EV usage are assumed to
+  repeat. No price-trend or behavior modeling.
 - **Hourly resolution.** Sub-hour battery dynamics, ramp limits, and price
   granularity finer than 1h are not modeled.
 - **EV is a fixed (pre-scheduled) load** inside the simulator; it is not
   co-optimized with the battery in the main engine.
-- **Weather & presence data are fetched but essentially unused** in the current
-  engine (`total_people_home` is computed but not consumed; weather is a
-  placeholder).
 - **Degradation is modeled as linear capacity fade** from both calendar and cycle
   aging (additive), down to `BATTERY_EOL_CAPACITY`. Annual savings are scaled by the
   average remaining capacity over the life. This is still a simplification: real

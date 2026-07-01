@@ -64,20 +64,6 @@ class DataProcessor:
 
         return df
 
-    def preprocess_presence_data(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Voorbehandel de aanwezigheidsdata."""
-        df.index = pd.to_datetime(df.index)
-        if 'presence_person_1' in df.columns and 'presence_person_2' in df.columns:
-            df['total_people_home'] = (df['presence_person_1'] + df['presence_person_2']).clip(upper=2)
-        else:
-            df['total_people_home'] = 1
-        return df
-
-    def preprocess_weather_data(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Voorbehandel de weersdata."""
-        df.index = pd.to_datetime(df.index)
-        return df
-
     def process_ev_charging(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         Verwerk EV-laaddata en bouw twee laadschema's met dezelfde sessie-energie:
@@ -237,12 +223,7 @@ class DataProcessor:
     def prepare_simulation_data(self, data_dict: Dict[str, pd.DataFrame]) -> pd.DataFrame:
         """Bereid alle data voor voor de simulatie."""
         energy_df = data_dict['energy'].copy()
-        
-        if 'presence' in data_dict:
-            presence_df = self.preprocess_presence_data(data_dict['presence'].copy())
-            if 'total_people_home' in presence_df:
-                energy_df['total_people_home'] = presence_df['total_people_home']
-                
+
         energy_df = self.preprocess_energy_data(energy_df)
         if has_ev_charging():
             energy_df = self.process_ev_charging(energy_df)

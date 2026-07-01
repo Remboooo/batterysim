@@ -25,10 +25,6 @@ from config import (
     PV_PRODUCTION_SENSOR,
     EV_CHARGING_SENSOR,
     EV_PLUG_STATUS_SENSOR,
-    PRESENCE_GLOBAL_SENSOR,
-    PERSON_1_SENSOR,
-    PERSON_2_SENSOR,
-    WEATHER_SENSOR,
     CACHE_ENABLED,
     CACHE_DIR,
     sensor_enabled,
@@ -444,47 +440,6 @@ class DataLoader:
         plug_state = self.fetch_ha_state_series(EV_PLUG_STATUS_SENSOR, start_date, end_date)
         return self._align_plugged(plug_state, target_index)
 
-    @staticmethod
-    def _sensor_enabled(entity_id: str) -> bool:
-        """Backwards-compatible alias."""
-        return sensor_enabled(entity_id)
-
-    def _fetch_presence_range(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
-        """Haal aanwezigheidsdata voor één periode op uit Home Assistant."""
-        print("Bezig met ophalen van aanwezigheidsdata uit Home Assistant...")
-
-        cols = {}
-        if sensor_enabled(PRESENCE_GLOBAL_SENSOR):
-            cols['presence_global'] = self.fetch_ha_data(PRESENCE_GLOBAL_SENSOR, start_date, end_date)
-        if sensor_enabled(PERSON_1_SENSOR):
-            cols['presence_person_1'] = self.fetch_ha_data(PERSON_1_SENSOR, start_date, end_date)
-        if sensor_enabled(PERSON_2_SENSOR):
-            cols['presence_person_2'] = self.fetch_ha_data(PERSON_2_SENSOR, start_date, end_date)
-
-        if not cols:
-            return pd.DataFrame()
-
-        df = pd.DataFrame(cols).fillna(0)
-        df.index = pd.to_datetime(df.index, utc=True).tz_convert('Europe/Amsterdam')
-        return df
-
-    def load_presence_data(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
-        """Laad aanwezigheidsdata voor de periode, incrementeel aangevuld vanuit de cache."""
-        return self._load_incremental('presence_data', start_date, end_date, self._fetch_presence_range)
-
-    def _fetch_weather_range(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
-        """Haal weersdata voor één periode op uit Home Assistant."""
-        print("Bezig met ophalen van weersdata uit Home Assistant...")
-
-        weather_data = self.fetch_ha_data(WEATHER_SENSOR, start_date, end_date)
-        df = pd.DataFrame({'weather': weather_data})
-        df.index = pd.to_datetime(df.index, utc=True).tz_convert('Europe/Amsterdam')
-        return df
-
-    def load_weather_data(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
-        """Laad weersdata voor de periode, incrementeel aangevuld vanuit de cache."""
-        return self._load_incremental('weather_data', start_date, end_date, self._fetch_weather_range)
-
     def load_all_data(self, days_back: int = 365) -> Dict[str, pd.DataFrame]:
         """
         Laad alle benodigde data voor de simulatie.
@@ -498,11 +453,4 @@ class DataLoader:
         end_date = datetime.now(tz=timezone.utc).replace(tzinfo=None)
         start_date = end_date - timedelta(days=days_back)
 
-        return {
-            'energy': self.load_energy_data(start_date, end_date),
-            **({'presence': self.load_presence_data(start_date, end_date)}
-               if any(sensor_enabled(s) for s in
-                      (PRESENCE_GLOBAL_SENSOR, PERSON_1_SENSOR, PERSON_2_SENSOR)) else {}),
-            **({'weather': self.load_weather_data(start_date, end_date)}
-               if sensor_enabled(WEATHER_SENSOR) else {}),
-        }
+        return {'energy': self.load_energy_data(start_date, end_date)}
