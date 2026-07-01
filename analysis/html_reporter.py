@@ -14,7 +14,6 @@ from datetime import datetime
 from typing import Dict, Optional
 from pathlib import Path
 
-from simulation.simulator import SimulationResult
 from config import (
     BATTERY_MIN_SOC_PERCENT,
     BATTERY_ROUND_TRIP_EFFICIENCY,
@@ -27,6 +26,7 @@ from config import (
     BATTERY_EOL_CAPACITY,
     BATTERY_CYCLE_LIFE,
     INVESTMENT_VAT_RECLAIMABLE,
+    has_ev_charging,
 )
 
 # Korte aanduiding van de prijsbasis voor de investering (afhankelijk van of de BTW
@@ -37,17 +37,15 @@ _VAT_BASIS_LABEL = "excl. BTW" if INVESTMENT_VAT_RECLAIMABLE else "incl. BTW"
 class HTMLSimulationReporter:
     """Genereert het interactieve HTML-rapport uit simulatieresultaten."""
 
-    def __init__(self, output_dir: str):
-        self.output_dir = Path(output_dir)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+    def __init__(self, output_path: str):
+        self.output_path = Path(output_path)
 
-    def generate_html_report(self, results: Dict[str, SimulationResult],
-                             ranking_df: Optional[pd.DataFrame] = None,
-                             detail: Optional[Dict] = None,
-                             base_filename: str = "simulatie_rapport") -> None:
+    def generate_html_report(self, ranking_df: Optional[pd.DataFrame] = None,
+                             detail: Optional[Dict] = None) -> None:
         """Genereert het volledige HTML rapport."""
-        html_content = self._create_html_content(results, ranking_df, detail)
-        with open(self.output_dir / "index.html", "w", encoding='utf-8') as f:
+        html_content = self._create_html_content(ranking_df, detail)
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.output_path, "w", encoding='utf-8') as f:
             f.write(html_content)
 
     # -------------------------------------------------------------------------
@@ -56,10 +54,12 @@ class HTMLSimulationReporter:
 
     def _build_explorer_section(self, detail: Dict, best_key: str = "", best_scenario: str = "combined") -> str:
         """Bouwt de HTML voor de interactieve verkenner."""
+        has_meas = detail.get('assumptions', {}).get('has_measured_pv', True)
+        pv_note = "huidige PV" if has_meas else "geen bestaande PV"
         hw_opts = [
             '<optgroup label="Referentie (geen aanschaf)">',
-            '<option value="dynamic">Niets doen — dynamisch contract (huidige PV)</option>',
-            '<option value="fixed">Niets doen — vast contract (huidige PV)</option>',
+            f'<option value="dynamic">Niets doen — dynamisch contract ({pv_note})</option>',
+            f'<option value="fixed">Niets doen — vast contract ({pv_note})</option>',
             '</optgroup>',
             '<optgroup label="Hardware-opties">',
         ]
@@ -167,14 +167,16 @@ function updateKPIs(cfg){
         ['Jaarkosten', '€' + s.cost.toFixed(0)],
         ['Besparing vs niets doen', '€' + s.sav_dyn.toFixed(0)],
         ['Besparing vs Vast', '€' + s.sav_fixed.toFixed(0)],
-        ['Zelfverbruik PV', s.self_cons.toFixed(1) + '%'],
+    ];
+    if(DETAIL.assumptions.has_pv) cards.push(['Zelfverbruik PV', s.self_cons.toFixed(1) + '%']);
+    cards.push(
         ['Grid Import', s.grid_import + ' kWh'],
         ['Investering', '€' + s.investment],
         ['Terugverdientijd', roi],
         ['Cycli/jaar', s.cycles.toFixed(0)],
         ['Verwachte levensduur', s.eff_life.toFixed(1) + ' jr' + (s.cycle_share >= 50 ? ' ⚠' : '')],
         ['Resultaat over levensduur', (s.lifetime_net < 0 ? '−€' : '€') + Math.abs(s.lifetime_net).toLocaleString('nl-NL')],
-    ];
+    );
     $('kpis').innerHTML = cards.map(c =>
         '<div class="kpi"><div class="kpi-val">' + c[1] + '</div><div class="kpi-lbl">' + c[0] + '</div></div>'
     ).join('');
@@ -287,21 +289,25 @@ function updateComparison(){
 
 function updateMonthly(cfg){
     const m = cfg.monthly;
-    drawLine('monthlyChart', L.months, [
-        ds('PV Productie', m.pv, COLORS.pv), ds('Huisverbruik', m.house, COLORS.house),
-        ds('EV Laden', m.ev, COLORS.ev), ds('Grid Import', m.imp, COLORS.imp),
-        ds('Grid Export', m.exp, COLORS.exp),
-    ], baseOpts('Maandelijkse energiestromen', 'Energie (kWh)'));
+    const datasets = [ds('Huisverbruik', m.house, COLORS.house)];
+    if(DETAIL.assumptions.has_pv) datasets.unshift(ds('PV Productie', m.pv, COLORS.pv));
+    if(DETAIL.assumptions.has_ev) datasets.push(ds('EV Laden', m.ev, COLORS.ev));
+    datasets.push(ds('Grid Import', m.imp, COLORS.imp), ds('Grid Export', m.exp, COLORS.exp));
+    drawLine('monthlyChart', L.months, datasets,
+        baseOpts('Maandelijkse energiestromen', 'Energie (kWh)'));
 }
 
 function updateHourly(cfg){
     const h = cfg.hourly;
     const soc = ds('Batterij SoC (%)', h.soc, COLORS.soc, 'y1'); soc.borderDash = [6,4];
-    drawLine('hourlyChart', L.hours, [
-        ds('PV', h.pv, COLORS.pv), ds('Huisverbruik', h.house, COLORS.house), ds('EV', h.ev, COLORS.ev),
-        ds('Grid Import', h.imp, COLORS.imp), ds('Grid Export', h.exp, COLORS.exp),
-        ds('Prijs (ct/kWh)', h.price, COLORS.price, 'y1'), soc,
-    ], baseOpts('Gemiddeld uurprofiel (per uur van de dag)', 'Vermogen (kW)', {
+    const datasets = [];
+    if(DETAIL.assumptions.has_pv) datasets.push(ds('PV', h.pv, COLORS.pv));
+    datasets.push(ds('Huisverbruik', h.house, COLORS.house));
+    if(DETAIL.assumptions.has_ev) datasets.push(ds('EV', h.ev, COLORS.ev));
+    datasets.push(ds('Grid Import', h.imp, COLORS.imp), ds('Grid Export', h.exp, COLORS.exp),
+        ds('Prijs (ct/kWh)', h.price, COLORS.price, 'y1'), soc);
+    drawLine('hourlyChart', L.hours, datasets,
+        baseOpts('Gemiddeld uurprofiel (per uur van de dag)', 'Vermogen (kW)', {
         scales:{ y:{title:{display:true, text:'Vermogen (kW)'}},
                  y1:{position:'right', min:0, grid:{drawOnChartArea:false}, title:{display:true, text:'Prijs (ct) / SoC (%)'}} }
     }));
@@ -311,10 +317,11 @@ function updateSeasonal(cfg){
     const season = $('seasonSel').value;
     const sd = cfg.seasonal[season];
     const soc = ds('Batterij SoC (%)', sd.soc, COLORS.soc, 'y1'); soc.borderDash = [6,4];
-    drawLine('seasonalChart', L.hours, [
-        ds('PV', sd.pv, COLORS.pv), ds('Huisverbruik', sd.house, COLORS.house),
-        ds('Grid Import', sd.imp, COLORS.imp), soc,
-    ], baseOpts('Uurprofiel — ' + season, 'Vermogen (kW)', {
+    const datasets = [ds('Huisverbruik', sd.house, COLORS.house)];
+    if(DETAIL.assumptions.has_pv) datasets.unshift(ds('PV', sd.pv, COLORS.pv));
+    datasets.push(ds('Grid Import', sd.imp, COLORS.imp), soc);
+    drawLine('seasonalChart', L.hours, datasets,
+        baseOpts('Uurprofiel — ' + season, 'Vermogen (kW)', {
         scales:{ y:{title:{display:true, text:'Vermogen (kW)'}},
                  y1:{position:'right', min:0, max:105, grid:{drawOnChartArea:false}, title:{display:true, text:'SoC (%)'}} }
     }));
@@ -326,29 +333,37 @@ function updateWeek(cfg){
     const a = wk.i0, b = wk.i0 + wk.n;
     const sl = arr => arr.slice(a, b);
 
-    // Gedeelde invoer (uit DETAIL.year); per-config alleen SoC/import/export.
     const priceFull = w.is_fixed ? YEAR.price.map(() => YEAR.price_fixed_ct) : YEAR.price;
-    const pvFull = YEAR.pv[w.pvf] || YEAR.pv[Object.keys(YEAR.pv)[0]];
-    const evFull = w.is_fixed ? YEAR.ev_imm : YEAR.ev_flex;
+    const pvFull = DETAIL.assumptions.has_pv
+        ? (YEAR.pv[w.pvf] || YEAR.pv[Object.keys(YEAR.pv)[0]] || [])
+        : null;
+    const evFull = DETAIL.assumptions.has_ev ? (w.is_fixed ? YEAR.ev_imm : YEAR.ev_flex) : null;
 
     const datasets = [];
-    const plug = sl(YEAR.plugged);
-    if(plug.some(p => p)){
-        datasets.push({
-            label:'EV ingeplugd', data: plug.map(p => p ? 100 : 0),
-            yAxisID:'y1', stepped:true, fill:'origin',
-            backgroundColor:'rgba(67,160,71,0.12)', borderWidth:0, pointRadius:0, order:99
-        });
+    if(DETAIL.assumptions.has_ev && YEAR.plugged){
+        const plug = sl(YEAR.plugged);
+        if(plug.some(p => p)){
+            datasets.push({
+                label:'EV ingeplugd', data: plug.map(p => p ? 100 : 0),
+                yAxisID:'y1', stepped:true, fill:'origin',
+                backgroundColor:'rgba(67,160,71,0.12)', borderWidth:0, pointRadius:0, order:99
+            });
+        }
     }
-    const ev = ds('EV Laden (kW)', sl(evFull), COLORS.ev);
-    ev.stepped = true; ev.fill = true; ev.backgroundColor = 'rgba(67,160,71,0.30)';
-    const pv    = ds('PV Opwek (kW)', sl(pvFull), COLORS.pv);
-    const house = ds('Huisverbruik (kW)', sl(YEAR.house), COLORS.house);
-    const imp   = ds('Grid Import (kW)', sl(w.imp), COLORS.imp);
-    const exp   = ds('Grid Export (kW)', sl(w.exp), COLORS.exp);
+    if(DETAIL.assumptions.has_ev && evFull){
+        const ev = ds('EV Laden (kW)', sl(evFull), COLORS.ev);
+        ev.stepped = true; ev.fill = true; ev.backgroundColor = 'rgba(67,160,71,0.30)';
+        datasets.push(ev);
+    }
+    if(DETAIL.assumptions.has_pv && pvFull){
+        datasets.push(ds('PV Opwek (kW)', sl(pvFull), COLORS.pv));
+    }
+    datasets.push(ds('Huisverbruik (kW)', sl(YEAR.house), COLORS.house));
+    datasets.push(ds('Grid Import (kW)', sl(w.imp), COLORS.imp));
+    datasets.push(ds('Grid Export (kW)', sl(w.exp), COLORS.exp));
     const price = ds('Prijs (ct/kWh)', sl(priceFull), COLORS.price, 'y1'); price.stepped = true;
     const soc   = ds('Batterij SoC (%)', sl(w.soc), COLORS.soc, 'y1'); soc.borderDash = [6,4];
-    datasets.push(ev, pv, house, imp, exp, price, soc);
+    datasets.push(price, soc);
 
     const sel = $('weekSel'); if(sel) sel.value = curWeek;
     drawLine('weekChart', sl(YEAR.tlabels), datasets,
@@ -688,6 +703,22 @@ voor elke sessie:
 # Zonder ev_plugged-data: terugval op laden in het venster 18:00-07:00
 # (goedkoopste uren eerst); beide schema's zijn dan gelijk."""
 
+        ev_card = ""
+        if has_ev_charging():
+            ev_card = f"""
+            <div class="algo-card" style="border-left:4px solid #F9A825;">
+                <h3>🚗 EV-laadalgoritme</h3>
+                <p>Het laden van de auto wordt per laadsessie ingepland. Bij een
+                   <strong>dynamisch contract</strong> verschuift het laden naar de
+                   goedkoopste uren binnen de sessie; bij een <strong>vast contract</strong>
+                   is er geen prijsprikkel en wordt direct bij het inpluggen geladen.
+                   De totale geladen energie per sessie is in alle scenario's gelijk.</p>
+                <details class="algo-details">
+                    <summary>Toon pseudocode</summary>
+                    <pre class="algo">{html.escape(ev_code)}</pre>
+                </details>
+            </div>"""
+
         return f"""
         <div class="section" id="algorithm">
             <h2>🧠 Het batterijalgoritme (pseudocode)</h2>
@@ -729,18 +760,7 @@ voor elke sessie:
                     <pre class="algo">{html.escape(arbitrage_code)}</pre>
                 </details>
             </div>
-            <div class="algo-card" style="border-left:4px solid #F9A825;">
-                <h3>🚗 EV-laadalgoritme</h3>
-                <p>Het laden van de auto wordt per laadsessie ingepland. Bij een
-                   <strong>dynamisch contract</strong> verschuift het laden naar de
-                   goedkoopste uren binnen de sessie; bij een <strong>vast contract</strong>
-                   is er geen prijsprikkel en wordt direct bij het inpluggen geladen.
-                   De totale geladen energie per sessie is in alle scenario's gelijk.</p>
-                <details class="algo-details">
-                    <summary>Toon pseudocode</summary>
-                    <pre class="algo">{html.escape(ev_code)}</pre>
-                </details>
-            </div>
+            {ev_card}
         </div>
         """
 
@@ -748,11 +768,13 @@ voor elke sessie:
     # Volledige pagina
     # -------------------------------------------------------------------------
 
-    def _create_html_content(self, results: Dict[str, SimulationResult],
-                             ranking_df: Optional[pd.DataFrame], detail: Optional[Dict]) -> str:
+    def _create_html_content(self, ranking_df: Optional[pd.DataFrame],
+                             detail: Optional[Dict]) -> str:
         """Bouwt de volledige HTML pagina."""
 
-        scenario_guide = """
+        has_meas_pv = detail.get('assumptions', {}).get('has_measured_pv', True) if detail else True
+        baseline_pv = "de huidige PV" if has_meas_pv else "geen bestaande PV (alleen hypothetische PV uit de CSV)"
+        scenario_guide = f"""
         <div class="section">
             <h2>Leesgids: de drie strategieën</h2>
             <p>Alle drie de strategieën gaan uit van een dynamisch contract mét thuisbatterij;
@@ -777,7 +799,7 @@ voor elke sessie:
                 </div>
             </div>
             <p class="insight">Alle besparingen en terugverdientijden worden vergeleken met
-               <strong>"niets doen"</strong>: een dynamisch contract met de huidige PV en geen batterij.
+               <strong>"niets doen"</strong>: een dynamisch contract met {baseline_pv} en geen batterij.
                Saldering is uitgeschakeld conform de wet (2027).</p>
         </div>
         """

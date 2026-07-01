@@ -10,7 +10,7 @@ before making non-trivial changes.
 
 ```
 Home Assistant  ─┐
-(history API)    ├─► data/loader.py ─► data/processor.py ─► simulation/simulator.py ─► analysis/*  ─► output/.../index.html
+(history API)    ├─► data/loader.py ─► data/processor.py ─► simulation/simulator.py ─► analysis/*  ─► simulatie_rapport_<timestamp>.html
 energy-charts.info ┘   (fetch+cache)     (clean + oracles)     (battery + €)            (charts+HTML)
 ```
 
@@ -76,7 +76,7 @@ energy-charts.info ┘   (fetch+cache)     (clean + oracles)     (battery + €)
    contract, current PV, no battery).
 7. **`analysis/html_reporter.py`** embeds that dataset as JSON and builds the
    self-contained interactive `index.html` (Chart.js, client-side). There are no
-   server-rendered images. `analysis/reporter.py` writes `samenvatting.md`.
+   server-rendered images. `analysis/reporter.py` writes a single timestamped HTML file.
 
 ### Interactive report
 
@@ -245,14 +245,13 @@ Cleaned up (recoverable via git history if needed):
   had diverged. When building the deployable controller (roadmap §1–3), grow it
   from the engine rather than resurrecting this stale copy.
 - **`analysis/reporter.py` (slimmed)** — reduced to `generate_report` (delegates
-  to the HTML reporter) and `_generate_summary_report` (Markdown). The old
-  matplotlib chart suite was superseded by `html_reporter.py` and removed.
+  to the HTML reporter). The old matplotlib chart suite was superseded by
+  `html_reporter.py` and removed.
 
 Standalone helpers that remain (not part of the main pipeline, kept on purpose):
 
 - **`consumption.py`** — dump an hourly consumption profile to CSV.
 - **`inspect_cache.py`** — peek into a cached pickle.
-- **`find_sensors.py`** — list HA entities to discover sensor IDs.
 
 ---
 
@@ -282,5 +281,5 @@ The end goal is not just analysis but **shippable control logic**:
   Dutch/English. Docs (`README.md`, this file) are in English.
 - The cache makes iteration fast. To force a refresh, delete the relevant pickle
   in `data/cache/` or set `CACHE_ENABLED = False` in `config.py`.
-- `output/`, `test_*/`, caches, and `authconfig.py` are gitignored — keep
+- `simulatie_rapport_*.html`, `test_*/`, caches, and `authconfig.py` are gitignored — keep
   generated artifacts out of commits.

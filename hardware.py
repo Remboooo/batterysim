@@ -139,11 +139,18 @@ def build_hardware_options(csv_path: str, pv_current_wp: float,
         # losse PV-panelen degraderen niet door batterijcycli.
         battery_price = sum(price_of(it) for it in chosen if it.has_battery)
         label = " + ".join(it.description for it in chosen)
+        if pv_current_wp and pv_current_wp > 0:
+            pv_factor = (pv_current_wp + pv_extra) / pv_current_wp
+            pv_key = f"{pv_factor:.4f}"
+        else:
+            pv_factor = 1.0
+            pv_key = f"wp{int(round(pv_extra))}"
         return {
             'power_kw': round(power, 3),
             'storage_kwh': round(storage, 3),
             'pv_extra_wp': round(pv_extra, 1),
-            'pv_factor': round((pv_current_wp + pv_extra) / pv_current_wp, 6) if pv_current_wp > 0 else 1.0,
+            'pv_factor': round(pv_factor, 6),
+            'pv_key': pv_key,
             'price_ex_vat': round(price_ex, 2),
             'price_incl_vat': round(price_incl, 2),
             'investment': round(investment, 2),

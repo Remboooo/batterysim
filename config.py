@@ -5,7 +5,7 @@ Dit bestand bevat alle configureerbare parameters voor de simulatie,
 waaronder batterijspecificaties, contractgegevens, en Home Assistant sensoren.
 """
 
-from typing import List
+from typing import List, Optional, Union
 
 # Batterijconfiguratie
 BATTERY_CAPACITY_KWH = 5.0  # Batterijcapaciteit in kWh
@@ -62,9 +62,12 @@ EV_MAX_CHARGE_RATE_KW = 11.0  # Maximaal laadvermogen EV in kW
 EV_CHARGE_EFFICIENCY = 0.90  # Efficiëntie van het laden
 
 # PV-configuratie
-# Het huidige PV-systeem is 3450 Wp. PV-uitbreidingen worden gedefinieerd via de
-# hardware-CSV (kolom "PV extra Wp") en lineair geschaald t.o.v. dit vermogen.
-PV_CURRENT_WP = 3450  # Huidig PV-vermogen (Wp)
+# Huidig PV-vermogen (Wp). Zet op 0 of None als je geen panelen hebt; combineer met
+# PV_PRODUCTION_SENSOR = None voor een puur hypothetische PV-analyse uit de CSV.
+PV_CURRENT_WP: Optional[float] = 3450
+# Jaaropbrengst (kWh/kWp) voor een gesynthetiseerd PV-profiel wanneer er geen
+# PV-productiesensor is maar wel PV-opties in de hardware-CSV staan.
+PV_YIELD_KWH_PER_KWP_YEAR = 900.0
 
 # Hardware-opties (aanschafcombinaties) worden uit deze CSV ingelezen. Pas de CSV
 # aan en draai opnieuw — de code hoeft niet te wijzigen.
@@ -83,10 +86,14 @@ INVESTMENT_VAT_RECLAIMABLE = True
 # levert fysisch betekenisloze waarden op.
 GRID_IMPORT_SENSOR = "sensor.YOUR_GRID_IMPORT_TODAY"
 GRID_EXPORT_SENSOR = "sensor.YOUR_GRID_EXPORT_TODAY"
-PV_PRODUCTION_SENSOR = "sensor.YOUR_PV_ENERGY_TODAY"   # Wh dagteller -> /1000 = kWh
-EV_CHARGING_SENSOR = "sensor.YOUR_EV_ENERGY_TODAY"
-# Optioneel maar aanbevolen: laat leeg ("") om terug te vallen op 18:00–07:00.
-EV_PLUG_STATUS_SENSOR = "sensor.YOUR_EV_PLUG_STATUS"
+# Optioneel: None of "" om over te slaan (geen bestaande PV; alleen hypothetische
+# toevoegingen uit de hardware-CSV). Wh dagteller -> /1000 = kWh.
+PV_PRODUCTION_SENSOR: Optional[str] = "sensor.YOUR_PV_ENERGY_TODAY"
+# Optioneel: None of "" als je geen EV hebt — EV-grafieken en -algoritme verdwijnen
+# dan uit het rapport.
+EV_CHARGING_SENSOR: Optional[str] = "sensor.YOUR_EV_ENERGY_TODAY"
+# Optioneel: None of "" — alleen relevant als EV_CHARGING_SENSOR is ingesteld.
+EV_PLUG_STATUS_SENSOR: Optional[str] = "sensor.YOUR_EV_PLUG_STATUS"
 
 # Optionele sensoren — niet gebruikt door de kernsimulatie; laat leeg ("") om
 # het ophalen over te slaan. Handig als je ze later wilt analyseren.
@@ -124,3 +131,20 @@ ARBITRAGE_CHEAP_QUANTILE = max(0.0, min(1.0, ARBITRAGE_CHEAP_QUANTILE))
 ARBITRAGE_DISCHARGE_QUANTILE = max(0.0, min(1.0, ARBITRAGE_DISCHARGE_QUANTILE))
 ARBITRAGE_EXPENSIVE_QUANTILE = max(0.0, min(1.0, ARBITRAGE_EXPENSIVE_QUANTILE))
 ARBITRAGE_SOLAR_RESERVE_MAX_FRAC = max(0.0, min(1.0, ARBITRAGE_SOLAR_RESERVE_MAX_FRAC))
+
+
+def sensor_enabled(entity_id: Optional[Union[str, object]]) -> bool:
+    """True als een HA-entity-ID is ingevuld (niet None/leeg)."""
+    if entity_id is None:
+        return False
+    return bool(str(entity_id).strip())
+
+
+def has_current_pv() -> bool:
+    """True als er gemeten PV is: sensor ingevuld én PV_CURRENT_WP > 0."""
+    return sensor_enabled(PV_PRODUCTION_SENSOR) and float(PV_CURRENT_WP or 0) > 0
+
+
+def has_ev_charging() -> bool:
+    """True als EV-laden wordt meegenomen in de simulatie."""
+    return sensor_enabled(EV_CHARGING_SENSOR)

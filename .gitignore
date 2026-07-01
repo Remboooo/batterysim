@@ -15,6 +15,7 @@ data/cache/
 *cache*.csv
 
 # Generated reports / scratch output
+simulatie_rapport_*.html
 output/
 test_output*/
 test_*/

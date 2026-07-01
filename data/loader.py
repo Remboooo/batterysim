@@ -25,7 +25,8 @@ from config import (
     PERSON_2_SENSOR,
     WEATHER_SENSOR,
     CACHE_ENABLED,
-    CACHE_DIR
+    CACHE_DIR,
+    sensor_enabled,
 )
 from authconfig import HA_URL, HA_TOKEN
 
@@ -320,24 +321,32 @@ class DataLoader:
 
         grid_import = self.fetch_ha_data(GRID_IMPORT_SENSOR, start_date, end_date)
         grid_export = self.fetch_ha_data(GRID_EXPORT_SENSOR, start_date, end_date)
-        # PV-teller staat in Wh; /1000 geeft kWh per uur (na de uur-diff in fetch_ha_data).
-        pv_production = self.fetch_ha_data(PV_PRODUCTION_SENSOR, start_date, end_date) / 1000.0
-        ev_charging = self.fetch_ha_data(EV_CHARGING_SENSOR, start_date, end_date)
-        ev_plug_state = self.fetch_ha_state_series(EV_PLUG_STATUS_SENSOR, start_date, end_date)
+        if sensor_enabled(PV_PRODUCTION_SENSOR):
+            pv_production = self.fetch_ha_data(PV_PRODUCTION_SENSOR, start_date, end_date) / 1000.0
+        else:
+            pv_production = pd.Series(0.0, index=grid_import.index)
+        if sensor_enabled(EV_CHARGING_SENSOR):
+            ev_charging = self.fetch_ha_data(EV_CHARGING_SENSOR, start_date, end_date)
+        else:
+            ev_charging = pd.Series(0.0, index=grid_import.index)
         prices = self.fetch_fraunhofer_prices(start_date, end_date)
 
         df = pd.DataFrame({
             'grid_import': grid_import,
             'grid_export': grid_export,
             'pv_production': pv_production,
-            'ev_charging': ev_charging
+            'ev_charging': ev_charging,
         }).fillna(0)
 
         if not prices.empty:
             df = df.join(prices, how='left').ffill()
 
         df.index = pd.to_datetime(df.index, utc=True).tz_convert('Europe/Amsterdam')
-        df['ev_plugged'] = self._align_plugged(ev_plug_state, df.index)
+        if sensor_enabled(EV_PLUG_STATUS_SENSOR):
+            ev_plug_state = self.fetch_ha_state_series(EV_PLUG_STATUS_SENSOR, start_date, end_date)
+            df['ev_plugged'] = self._align_plugged(ev_plug_state, df.index)
+        else:
+            df['ev_plugged'] = 0
         return df
 
     def load_energy_data(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
@@ -345,12 +354,14 @@ class DataLoader:
         df = self._load_incremental('energy_data', start_date, end_date, self._fetch_energy_range)
 
         # Robuustheid: oudere caches zonder EV plug-status alsnog aanvullen.
-        if 'ev_plugged' not in df.columns:
+        if sensor_enabled(EV_PLUG_STATUS_SENSOR) and 'ev_plugged' not in df.columns:
             print("Cache upgraden: EV plug-status toevoegen...")
             df = df.copy()
             df['ev_plugged'] = self._fetch_ev_plugged_aligned(start_date, end_date, df.index)
-        else:
+        elif 'ev_plugged' in df.columns:
             df['ev_plugged'] = df['ev_plugged'].fillna(0).astype(int)
+        else:
+            df['ev_plugged'] = 0
 
         return df
 
@@ -367,6 +378,8 @@ class DataLoader:
     def _fetch_ev_plugged_aligned(self, start_date: datetime, end_date: datetime,
                                   target_index: pd.DatetimeIndex) -> pd.Series:
         """Haal de EV plug-status op en lijn uit op de gegeven uur-index (voor cache-upgrade)."""
+        if not sensor_enabled(EV_PLUG_STATUS_SENSOR):
+            return pd.Series(0, index=target_index, dtype=int)
         try:
             plug_state = self.fetch_ha_state_series(EV_PLUG_STATUS_SENSOR, start_date, end_date)
             return self._align_plugged(plug_state, target_index)
@@ -376,19 +389,19 @@ class DataLoader:
 
     @staticmethod
     def _sensor_enabled(entity_id: str) -> bool:
-        """True als een sensor-ID is ingevuld (niet leeg)."""
-        return bool(entity_id and str(entity_id).strip())
+        """Backwards-compatible alias."""
+        return sensor_enabled(entity_id)
 
     def _fetch_presence_range(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
         """Haal aanwezigheidsdata voor één periode op uit Home Assistant."""
         print("Bezig met ophalen van aanwezigheidsdata uit Home Assistant...")
 
         cols = {}
-        if self._sensor_enabled(PRESENCE_GLOBAL_SENSOR):
+        if sensor_enabled(PRESENCE_GLOBAL_SENSOR):
             cols['presence_global'] = self.fetch_ha_data(PRESENCE_GLOBAL_SENSOR, start_date, end_date)
-        if self._sensor_enabled(PERSON_1_SENSOR):
+        if sensor_enabled(PERSON_1_SENSOR):
             cols['presence_person_1'] = self.fetch_ha_data(PERSON_1_SENSOR, start_date, end_date)
-        if self._sensor_enabled(PERSON_2_SENSOR):
+        if sensor_enabled(PERSON_2_SENSOR):
             cols['presence_person_2'] = self.fetch_ha_data(PERSON_2_SENSOR, start_date, end_date)
 
         if not cols:
@@ -431,8 +444,8 @@ class DataLoader:
         return {
             'energy': self.load_energy_data(start_date, end_date),
             **({'presence': self.load_presence_data(start_date, end_date)}
-               if any(self._sensor_enabled(s) for s in
+               if any(sensor_enabled(s) for s in
                       (PRESENCE_GLOBAL_SENSOR, PERSON_1_SENSOR, PERSON_2_SENSOR)) else {}),
             **({'weather': self.load_weather_data(start_date, end_date)}
-               if self._sensor_enabled(WEATHER_SENSOR) else {}),
+               if sensor_enabled(WEATHER_SENSOR) else {}),
         }

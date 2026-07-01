@@ -2,53 +2,49 @@
 """
 Hoofdprogramma voor de thuisbatterij simulator.
 
-Dit script voert de volledige simulatie uit en genereert rapporten.
+Dit script voert de volledige simulatie uit en genereert het HTML-rapport.
 """
 
 import argparse
 import logging
-from datetime import datetime
-from typing import Dict
-import pandas as pd
+import webbrowser
+from pathlib import Path
 
 from config import (
     BATTERY_CAPACITY_KWH,
     BATTERY_MAX_CHARGE_RATE_KW,
     BATTERY_MAX_DISCHARGE_RATE_KW,
-    BATTERY_MIN_SOC_PERCENT,
     BATTERY_ROUND_TRIP_EFFICIENCY,
-    BATTERY_DEGRADATION_PER_YEAR,
     FIXED_RATE,
     FIXED_FEED_IN_TARIFF,
     ENERGY_TAX_INCL_VAT,
     PURCHASE_FEE_INCL_VAT,
     FEEDIN_FEE_INCL_VAT,
     VAT_RATE,
-    EV_MAX_CHARGE_RATE_KW,
-    EV_CHARGE_EFFICIENCY,
     SIMULATION_DAYS,
     PV_CURRENT_WP,
     HARDWARE_CSV,
-    INVESTMENT_VAT_RECLAIMABLE
+    INVESTMENT_VAT_RECLAIMABLE,
+    has_current_pv,
+    has_ev_charging,
 )
-from simulation.simulator import EnergySimulator, SimulationResult
+from simulation.simulator import EnergySimulator
 from analysis.reporter import SimulationReporter
 from hardware import build_hardware_options
 
-# Configureer logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
 
+
 def run_optimization(simulator: EnergySimulator, days_back: int = 365):
     """Bouw alle simulatiedata op voor het interactieve rapport."""
     logger.info("Data laden en voorbereiden...")
     prepared_data = simulator.load_and_prepare_data(days_back)
 
-    # Hardware-opties (aanschafcombinaties) uit de CSV — vrij aanpasbaar zonder code te wijzigen.
-    options = build_hardware_options(HARDWARE_CSV, PV_CURRENT_WP,
+    options = build_hardware_options(HARDWARE_CSV, float(PV_CURRENT_WP or 0),
                                      vat_reclaimable=INVESTMENT_VAT_RECLAIMABLE)
     logger.info(
         f"Detail-dataset bouwen ({len(options)} hardware-opties uit {HARDWARE_CSV}, "
@@ -57,70 +53,42 @@ def run_optimization(simulator: EnergySimulator, days_back: int = 365):
     detail = simulator.build_detail_dataset(prepared_data, options)
     ranking_df = simulator.detail_to_ranking_df(detail)
     logger.info("Detail-dataset voltooid.")
+    return ranking_df, detail
 
-    # Basis scenario's (standaardconfiguratie) voor de Markdown-samenvatting
-    results = simulator.run_scenario_analysis(prepared_data)
 
-    return results, ranking_df, detail
-
-def generate_report(results: Dict[str, SimulationResult], ranking_df: pd.DataFrame,
-                    detail: Dict, output_dir: str = "output") -> None:
-    """Genereer een rapport van de simulatieresultaten."""
+def generate_report(ranking_df, detail, output_path: str | None = None,
+                    open_browser: bool = True) -> Path:
+    """Genereer het HTML-rapport en open het optioneel in de browser."""
     logger.info("Rapport genereren...")
-    reporter = SimulationReporter(output_dir)
-    reporter.generate_report(results, ranking_df=ranking_df, detail=detail)
-    logger.info("Rapport gegenereerd")
+    path = SimulationReporter().generate_report(
+        ranking_df=ranking_df, detail=detail, output_path=output_path)
+    if open_browser:
+        webbrowser.open(path.as_uri())
+    return path
+
 
 def parse_arguments():
-    """Parseer command line argumenten."""
     parser = argparse.ArgumentParser(description="Thuisbatterij Simulator")
     parser.add_argument("--days", type=int, default=SIMULATION_DAYS,
-                       help=f"Aantal dagen voor simulatie (standaard: {SIMULATION_DAYS})")
-    parser.add_argument("--output", type=str, default="output",
-                       help="Output directory voor rapporten (standaard: output)")
-    parser.add_argument("--battery-capacity", type=float, default=BATTERY_CAPACITY_KWH,
-                       help=f"Batterijcapaciteit in kWh (standaard: {BATTERY_CAPACITY_KWH})")
-    parser.add_argument("--battery-charge-rate", type=float, default=BATTERY_MAX_CHARGE_RATE_KW,
-                       help=f"Maximaal laadvermogen in kW (standaard: {BATTERY_MAX_CHARGE_RATE_KW})")
-    parser.add_argument("--battery-discharge-rate", type=float, default=BATTERY_MAX_DISCHARGE_RATE_KW,
-                       help=f"Maximaal ontlaadvermogen in kW (standaard: {BATTERY_MAX_DISCHARGE_RATE_KW})")
-    parser.add_argument("--fixed-rate", type=float, default=FIXED_RATE,
-                       help=f"Vast tarief in €/kWh (standaard: {FIXED_RATE})")
-    parser.add_argument("--run-simulation", action="store_true", default=True,
-                       help="Voer de simulatie uit")
+                        help=f"Aantal dagen voor simulatie (standaard: {SIMULATION_DAYS})")
+    parser.add_argument("--output", type=str, default=None,
+                        help="Pad naar het HTML-rapport "
+                             "(standaard: simulatie_rapport_<timestamp>.html)")
+    parser.add_argument("--no-open", action="store_true",
+                        help="Open het rapport niet automatisch in de browser")
     return parser.parse_args()
 
-def update_config(args):
-    """Update de globale configuratievariabelen op basis van command line argumenten."""
-    global BATTERY_CAPACITY_KWH, BATTERY_MAX_CHARGE_RATE_KW, BATTERY_MAX_DISCHARGE_RATE_KW, FIXED_RATE
-
-    if args.battery_capacity != BATTERY_CAPACITY_KWH:
-        BATTERY_CAPACITY_KWH = args.battery_capacity
-        logger.info(f"Batterijcapaciteit ingesteld op {args.battery_capacity} kWh")
-
-    if args.battery_charge_rate != BATTERY_MAX_CHARGE_RATE_KW:
-        BATTERY_MAX_CHARGE_RATE_KW = args.battery_charge_rate
-        logger.info(f"Maximaal laadvermogen ingesteld op {args.battery_charge_rate} kW")
-
-    if args.battery_discharge_rate != BATTERY_MAX_DISCHARGE_RATE_KW:
-        BATTERY_MAX_DISCHARGE_RATE_KW = args.battery_discharge_rate
-        logger.info(f"Maximaal ontlaadvermogen ingesteld op {args.battery_discharge_rate} kW")
-
-    if args.fixed_rate != FIXED_RATE:
-        FIXED_RATE = args.fixed_rate
-        logger.info(f"Vast tarief ingesteld op €{args.fixed_rate}/kWh")
 
 def print_config():
-    """Print de huidige configuratie."""
     print("\nHuidige Configuratie:")
     print("=" * 50)
-    print(f"Batterij Standaard:")
+    print("Batterij (standaard voor interne referentie):")
     print(f"  Capaciteit: {BATTERY_CAPACITY_KWH} kWh")
     print(f"  Max. laadvermogen: {BATTERY_MAX_CHARGE_RATE_KW} kW")
     print(f"  Max. ontlaadvermogen: {BATTERY_MAX_DISCHARGE_RATE_KW} kW")
     print(f"  Rondetapefficiëntie: {BATTERY_ROUND_TRIP_EFFICIENCY * 100}%")
 
-    print(f"\nContract:")
+    print("\nContract:")
     print(f"  Vast tarief: €{FIXED_RATE}/kWh")
     print(f"  Terugleververgoeding (vast): €{FIXED_FEED_IN_TARIFF}/kWh")
     print(f"  Energiebelasting (incl. BTW): €{ENERGY_TAX_INCL_VAT}/kWh")
@@ -129,34 +97,35 @@ def print_config():
     print(f"  BTW tarief: {round((VAT_RATE - 1) * 100)}%")
     _vat_basis = "ex BTW (terugvorderbaar)" if INVESTMENT_VAT_RECLAIMABLE else "incl. BTW (kostenpost)"
     print(f"  Aanschaf batterij: {_vat_basis}")
-    print(f"  Salderingsregeling: UIT (Altijd afgeschaft per instructie)")
+    print("  Salderingsregeling: UIT")
 
-    print(f"\nSimulatie:")
-    print(f"  Aantal dagen: {SIMULATION_DAYS}")
+    print("\nData:")
+    print(f"  PV: {'gemeten (' + str(int(PV_CURRENT_WP or 0)) + ' Wp)' if has_current_pv() else 'geen / hypothetisch uit CSV'}")
+    print(f"  EV: {'ingeschakeld' if has_ev_charging() else 'uitgeschakeld'}")
+    print(f"  Simulatieperiode: {SIMULATION_DAYS} dagen")
     print("=" * 50 + "\n")
 
+
 def main():
-    """Hoofd functie."""
     args = parse_arguments()
-    update_config(args)
     print_config()
 
-    if args.run_simulation:
-        simulator = EnergySimulator()
-        results, ranking_df, detail = run_optimization(simulator, args.days)
-        generate_report(results, ranking_df, detail, args.output)
+    simulator = EnergySimulator()
+    ranking_df, detail = run_optimization(simulator, args.days)
+    report_path = generate_report(
+        ranking_df, detail, output_path=args.output, open_browser=not args.no_open)
 
-        print("\nRanglijst hardware-opties (hoogste jaarlijks rendement):")
-        print("=" * 90)
-        if ranking_df is not None and not ranking_df.empty:
-            top = ranking_df.sort_values('Annual_Return_Pct', ascending=False).head(8)
-            print(top[['Option', 'Strategy', 'Investment', 'Savings_vs_Dynamic',
-                       'ROI_Years', 'Annual_Return_Pct', 'Self_Consumption']].to_string(index=False))
-        else:
-            print("Geen hardware-opties gevonden (controleer de CSV).")
+    print("\nRanglijst hardware-opties (hoogste jaarlijks rendement):")
+    print("=" * 90)
+    if ranking_df is not None and not ranking_df.empty:
+        top = ranking_df.sort_values('Annual_Return_Pct', ascending=False).head(8)
+        print(top[['Option', 'Strategy', 'Investment', 'Savings_vs_Dynamic',
+                   'ROI_Years', 'Annual_Return_Pct', 'Self_Consumption']].to_string(index=False))
+    else:
+        print("Geen hardware-opties gevonden (controleer de CSV).")
+    print("=" * 90)
+    print(f"\nRapport: {report_path}")
 
-        print("=" * 90)
-        print(f"\nRapport gegenereerd in: {args.output}")
 
 if __name__ == "__main__":
     main()

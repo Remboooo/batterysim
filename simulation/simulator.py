@@ -22,6 +22,7 @@ from config import (
     BATTERY_CYCLE_LIFE,
     BATTERY_EOL_CAPACITY,
     PV_CURRENT_WP,
+    PV_YIELD_KWH_PER_KWP_YEAR,
     FIXED_RATE,
     FIXED_FEED_IN_TARIFF,
     VAT_RATE,
@@ -29,6 +30,8 @@ from config import (
     PURCHASE_FEE_INCL_VAT,
     FEEDIN_FEE_INCL_VAT,
     INVESTMENT_VAT_RECLAIMABLE,
+    has_current_pv,
+    has_ev_charging,
     dynamic_import_price,
     dynamic_export_price,
     SOLAR_ORACLE_HORIZON_HOURS,
@@ -420,40 +423,60 @@ class EnergySimulator:
         # Round everything
         return {k: round(v, 2) if isinstance(v, float) else v for k, v in summary.items()}
 
-    def run_scenario_analysis(self, prepared_data: pd.DataFrame) -> Dict[str, SimulationResult]:
-        """Draai de basis scenario's (fixed, dynamic, battery, combined) ter vergelijking."""
-        return {
-            "fixed": self.run_simulation(prepared_data, "fixed", capacity=0, charge_rate=0, discharge_rate=0),
-            "dynamic": self.run_simulation(prepared_data, "dynamic", capacity=0, charge_rate=0, discharge_rate=0),
-            "battery": self.run_simulation(prepared_data, "battery"),
-            "combined": self.run_simulation(prepared_data, "combined")
-        }
-
     # -------------------------------------------------------------------------
     # Data voor het interactieve HTML-rapport
     # -------------------------------------------------------------------------
 
     @staticmethod
-    def _scale_pv_variant(prepared_data: pd.DataFrame, factor: float) -> pd.DataFrame:
-        """
-        Maak een variant van de voorbereide data met opgeschaalde PV-productie.
+    def _synthetic_pv_profile(index: pd.DatetimeIndex, wp: float,
+                              yield_kwh_per_kwp: float = PV_YIELD_KWH_PER_KWP_YEAR) -> pd.Series:
+        """Eenvoudig NL-achtig uurprofiel voor hypothetische PV (geen meetsensor)."""
+        if wp <= 0:
+            return pd.Series(0.0, index=index)
+        kwp = wp / 1000.0
+        annual_kwh = kwp * yield_kwh_per_kwp
+        hours = index.hour.to_numpy()
+        doy = index.dayofyear.to_numpy()
+        daylight = np.maximum(0.0, np.sin((hours - 6) / 12.0 * np.pi))
+        seasonal = 0.5 + 0.5 * np.sin((doy - 80) / 365.0 * 2.0 * np.pi)
+        weights = daylight * seasonal
+        total = weights.sum()
+        if total <= 0:
+            return pd.Series(0.0, index=index)
+        return pd.Series(weights / total * annual_kwh, index=index)
 
-        De PV-productie wordt lineair geschaald (bijv. 1.26 voor een uitbreiding van
-        3450 → 4350 Wp). De van PV afgeleide zonne-overschot-oracles worden exact
-        herberekend zoals de processor dat doet, zodat de arbitrage-reservering klopt.
-        Huisverbruik, EV-laden en prijzen zijn onafhankelijk van de PV-grootte.
-        """
-        if factor == 1.0:
-            return prepared_data
-        df = prepared_data.copy()
-        df['pv_production'] = prepared_data['pv_production'] * factor
-
+    @staticmethod
+    def _apply_pv_oracles(df: pd.DataFrame) -> pd.DataFrame:
+        """Herbereken PV-overschot-oracles na wijziging van pv_production."""
         ev = df['flexible_ev_charging'] if 'flexible_ev_charging' in df.columns else 0
         excess = np.maximum(0, df['pv_production'] - (df['house_consumption'] + ev))
         df['excess_solar'] = excess
         indexer_solar = pd.api.indexers.FixedForwardWindowIndexer(window_size=SOLAR_ORACLE_HORIZON_HOURS)
         df['fwd_excess_solar_8h'] = excess.rolling(window=indexer_solar, min_periods=1).sum()
         return df
+
+    @staticmethod
+    def _scale_pv_variant(prepared_data: pd.DataFrame, opt: Dict,
+                          measured_pv: bool) -> pd.DataFrame:
+        """
+        Maak een variant van de voorbereide data met (eventueel) andere PV-productie.
+
+        Met gemeten PV: lineair opschalen t.o.v. PV_CURRENT_WP via ``pv_factor``.
+        Zonder gemeten PV: synthetisch profiel op basis van ``pv_extra_wp`` uit de CSV.
+        """
+        pv_extra = float(opt.get('pv_extra_wp', 0) or 0)
+        factor = float(opt.get('pv_factor', 1.0) or 1.0)
+        if measured_pv:
+            if factor == 1.0:
+                return prepared_data
+            df = prepared_data.copy()
+            df['pv_production'] = prepared_data['pv_production'] * factor
+        else:
+            if pv_extra <= 0:
+                return prepared_data
+            df = prepared_data.copy()
+            df['pv_production'] = EnergySimulator._synthetic_pv_profile(df.index, pv_extra)
+        return EnergySimulator._apply_pv_oracles(df)
 
     @staticmethod
     def _round_list(series: pd.Series, decimals: int = 3) -> List[float]:
@@ -492,31 +515,44 @@ class EnergySimulator:
         return 0
 
     def _year_block(self, dyn: SimulationResult, fixed: SimulationResult,
-                    options: List[Dict]) -> Dict:
+                    options: List[Dict], measured_pv: bool, ev_enabled: bool) -> Dict:
         """Gedeelde, configuratie-onafhankelijke jaarreeksen voor de sanity-check viewer."""
         rl = self._round_list
         df = dyn.df
         idx = df.index
         weeks = self._week_chunks(idx)
-        factors = sorted({1.0} | {float(o['pv_factor']) for o in options})
-        plugged = df['ev_plugged'] if 'ev_plugged' in df.columns else pd.Series(0, index=idx)
-        return {
+        if measured_pv:
+            factors = sorted({1.0} | {float(o['pv_factor']) for o in options})
+            pv_map = {f"{f:.4f}": rl(df['pv_production'] * f, 2) for f in factors}
+        else:
+            wp_values = sorted({0} | {int(round(o['pv_extra_wp'])) for o in options})
+            pv_map = {
+                f"wp{wp}": rl(self._synthetic_pv_profile(idx, wp) if wp > 0 else pd.Series(0.0, index=idx), 2)
+                for wp in wp_values
+            }
+        block = {
             'tlabels': [t.strftime('%a %d %b %Hu') for t in idx],
             'weeks': weeks,
             'default_week': self._default_week_index(weeks, idx),
             'house': rl(df['house_consumption'], 2),
-            'plugged': [int(bool(v)) for v in plugged],
-            'price': rl(df['price_kwh'] * 100, 2),               # dynamische spot (ct/kWh)
-            'price_fixed_ct': round(FIXED_RATE * 100, 2),        # vlakke lijn bij vast contract
-            'pv': {f"{f:.4f}": rl(df['pv_production'] * f, 2) for f in factors},
-            'ev_flex': rl(df['ev_charge_total'], 2),             # dynamisch: goedkoopste uren
-            'ev_imm': rl(fixed.df['ev_charge_total'], 2),        # vast: direct bij inpluggen
+            'price': rl(df['price_kwh'] * 100, 2),
+            'price_fixed_ct': round(FIXED_RATE * 100, 2),
+            'pv': pv_map,
+            'has_ev': ev_enabled,
+            'has_pv': measured_pv or any(float(o.get('pv_extra_wp', 0) or 0) > 0 for o in options),
         }
+        if ev_enabled:
+            plugged = df['ev_plugged'] if 'ev_plugged' in df.columns else pd.Series(0, index=idx)
+            block['plugged'] = [int(bool(v)) for v in plugged]
+            block['ev_flex'] = rl(df['ev_charge_total'], 2)
+            block['ev_imm'] = rl(fixed.df['ev_charge_total'], 2)
+        return block
 
     SEASONS = {'Winter': [12, 1, 2], 'Lente': [3, 4, 5], 'Zomer': [6, 7, 8], 'Herfst': [9, 10, 11]}
 
     def _chartify(self, result: SimulationResult, baseline_fixed: float,
-                  baseline_dyn: float, investment: float, pv_factor: float = 1.0) -> Dict:
+                  baseline_dyn: float, investment: float, pv_factor: float = 1.0,
+                  pv_key: str = "") -> Dict:
         """Verdicht een SimulationResult tot compacte, grafiek-klare data (JSON-serialiseerbaar)."""
         df = result.df
         s = result.summary
@@ -638,7 +674,7 @@ class EnergySimulator:
             'imp': rl(df['net_grid_import'], 2),
             'exp': rl(df['net_grid_export'], 2),
             'is_fixed': bool(is_fixed),
-            'pvf': f"{pv_factor:.4f}",
+            'pvf': pv_key or f"{pv_factor:.4f}",
         }
 
         return {'summary': summary, 'monthly': monthly, 'hourly': hourly,
@@ -670,19 +706,25 @@ class EnergySimulator:
         Besparing/ROI worden altijd vergeleken met "niets doen" (dynamisch contract,
         huidige PV), zodat de ROI de volledige aanschaf (batterij én/of extra PV) dekt.
         """
+        measured_pv = has_current_pv()
+        ev_enabled = has_ev_charging()
+        baseline_pv_key = f"{1.0:.4f}" if measured_pv else "wp0"
+
         fixed = self.run_simulation(prepared_data, "fixed", 0, 0, 0)
         dynamic = self.run_simulation(prepared_data, "dynamic", 0, 0, 0)
         baseline_fixed = fixed.summary['total_scenario_cost_euro']
         baseline_dyn = dynamic.summary['total_scenario_cost_euro']
 
         configs: Dict[str, Dict] = {
-            'fixed': self._chartify(fixed, baseline_fixed, baseline_dyn, 0.0, pv_factor=1.0),
-            'dynamic': self._chartify(dynamic, baseline_fixed, baseline_dyn, 0.0, pv_factor=1.0),
+            'fixed': self._chartify(fixed, baseline_fixed, baseline_dyn, 0.0,
+                                    pv_factor=1.0, pv_key=baseline_pv_key),
+            'dynamic': self._chartify(dynamic, baseline_fixed, baseline_dyn, 0.0,
+                                      pv_factor=1.0, pv_key=baseline_pv_key),
         }
         labels = self._chart_labels(fixed.df)
 
         for opt in options:
-            data = self._scale_pv_variant(prepared_data, opt['pv_factor'])
+            data = self._scale_pv_variant(prepared_data, opt, measured_pv)
             investment = opt['investment']
             # Slijtagekosten per kWh laden: batterij-investering afgeschreven over de
             # cyclus-levensduur (cycle_count = 0.5*laden/capaciteit, dus levensduur-
@@ -700,12 +742,14 @@ class EnergySimulator:
                     discharge_rate=opt['power_kw'],
                     wear_cost_per_kwh=wear)
                 configs[f"{scenario}|{opt['key']}"] = self._chartify(
-                    res, baseline_fixed, baseline_dyn, investment, pv_factor=opt['pv_factor'])
+                    res, baseline_fixed, baseline_dyn, investment,
+                    pv_factor=opt['pv_factor'], pv_key=opt['pv_key'])
 
+        has_pv_options = measured_pv or any(float(o.get('pv_extra_wp', 0) or 0) > 0 for o in options)
         return {
             'labels': labels,
             'configs': configs,
-            'year': self._year_block(dynamic, fixed, options),
+            'year': self._year_block(dynamic, fixed, options, measured_pv, ev_enabled),
             'options': options,
             'scenarios': [
                 {'key': 'battery', 'label': 'Overschotopslag'},
@@ -721,7 +765,10 @@ class EnergySimulator:
                 'purchase_fee_incl_vat': PURCHASE_FEE_INCL_VAT,
                 'feedin_fee_incl_vat': FEEDIN_FEE_INCL_VAT,
                 'vat_reclaimable': bool(INVESTMENT_VAT_RECLAIMABLE),
-                'pv_current_wp': PV_CURRENT_WP,
+                'pv_current_wp': float(PV_CURRENT_WP or 0),
+                'has_measured_pv': measured_pv,
+                'has_ev': ev_enabled,
+                'has_pv': has_pv_options,
             },
         }
 

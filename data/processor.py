@@ -20,7 +20,8 @@ from config import (
     SOLAR_ORACLE_HORIZON_HOURS,
     ARBITRAGE_CHEAP_QUANTILE,
     ARBITRAGE_DISCHARGE_QUANTILE,
-    ARBITRAGE_EXPENSIVE_QUANTILE
+    ARBITRAGE_EXPENSIVE_QUANTILE,
+    has_ev_charging,
 )
 
 class DataProcessor:
@@ -243,7 +244,13 @@ class DataProcessor:
                 energy_df['total_people_home'] = presence_df['total_people_home']
                 
         energy_df = self.preprocess_energy_data(energy_df)
-        energy_df = self.process_ev_charging(energy_df)
+        if has_ev_charging():
+            energy_df = self.process_ev_charging(energy_df)
+        else:
+            energy_df['flexible_ev_charging'] = 0.0
+            energy_df['immediate_ev_charging'] = 0.0
+            if 'ev_plugged' in energy_df.columns:
+                energy_df['ev_plugged'] = 0
         energy_df = self.calculate_baseline_costs(energy_df)
         
         # In plaats van Scikit-Learn RandomForest models te trainen en per uur te evalueren,

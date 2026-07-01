@@ -11,11 +11,10 @@ questions for a Dutch household:
 3. **Which battery strategy** — three control algorithms (from simple
    self-consumption to full price arbitrage) are compared side by side.
 
-The simulator takes historical meter data (grid import/export, PV production, EV
-charging) plus day-ahead spot prices, and recomputes what the bill *would have
-been* under different contracts, hardware, and algorithms — assuming the past year
-is representative of next year. The primary deliverable is an **interactive HTML
-report** you open in a browser.
+The simulator takes historical meter data plus day-ahead spot prices, and
+recomputes what the bill *would have been* under different contracts, hardware,
+and algorithms — assuming the past year is representative of next year. The
+primary deliverable is an **interactive HTML report** you open in a browser.
 
 > **About this project.** This repository is also an experiment in building a
 > complete, usable tool **entirely with an LLM coding agent** (Cursor). No code was
@@ -26,12 +25,38 @@ report** you open in a browser.
 
 ---
 
+## Home Assistant data
+
+The simulator needs **cumulative daily energy counters** from Home Assistant
+(kWh/Wh, reset at midnight). Look up entity IDs in Home Assistant under
+*Developer tools → States*, or in your energy dashboard integration settings.
+
+### Required
+
+| Setting | Purpose |
+|---------|---------|
+| `GRID_IMPORT_SENSOR` | Grid import today |
+| `GRID_EXPORT_SENSOR` | Grid export today |
+
+### Optional (enable extra analysis)
+
+| Setting | Purpose | If omitted |
+|---------|---------|------------|
+| `PV_PRODUCTION_SENSOR` + `PV_CURRENT_WP` | Measured PV production and installed peak (Wp) | No existing PV in the simulation; only hypothetical PV additions from the hardware CSV are modelled (synthetic profile). |
+| `EV_CHARGING_SENSOR` | EV energy charged today | EV is excluded from simulation and report charts. |
+| `EV_PLUG_STATUS_SENSOR` | Plug-in/out status | Fallback schedule 18:00–07:00 (only when `EV_CHARGING_SENSOR` is set). |
+| `PRESENCE_GLOBAL_SENSOR`, `PERSON_*_SENSOR`, `WEATHER_SENSOR` | Presence / weather | Not fetched; not used by the core simulation. |
+
+Set optional sensors to `None` or `""` in [`config.py`](config.py) to skip them.
+
+---
+
 ## What you need
 
 | Requirement | Notes |
 |-------------|-------|
 | Python 3.10+ | Tested on Windows; should work on macOS/Linux too. |
-| Home Assistant | With at least ~1 year of history on your energy sensors. |
+| Home Assistant | With at least ~1 year of history on the required sensors. |
 | Internet | First run fetches HA history + NL day-ahead prices from [energy-charts.info](https://api.energy-charts.info). |
 
 You do **not** need a battery installed yet — this tool helps you decide whether
@@ -75,22 +100,9 @@ Create the token in Home Assistant: *Profile → Security → Long-lived access 
 
 ### 3. Point the simulator at your sensors
 
-Edit [`config.py`](config.py). At minimum, set these five entity IDs to your own
-**cumulative daily energy counters** (kWh/Wh, reset at midnight):
-
-| Setting | Purpose |
-|---------|---------|
-| `GRID_IMPORT_SENSOR` | Grid import today |
-| `GRID_EXPORT_SENSOR` | Grid export today |
-| `PV_PRODUCTION_SENSOR` | PV production today (Wh counter, **not** instantaneous W) |
-| `EV_CHARGING_SENSOR` | EV energy charged today |
-| `EV_PLUG_STATUS_SENSOR` | EV plug status (optional — see below) |
-
-Not sure which entities you have? Run the helper:
-
-```powershell
-venv\Scripts\python find_sensors.py
-```
+Edit [`config.py`](config.py). At minimum, set `GRID_IMPORT_SENSOR` and
+`GRID_EXPORT_SENSOR` to your own entity IDs. Configure PV and EV sensors only if
+you want them included (see table above).
 
 ### 4. Define hardware options to compare
 
@@ -112,25 +124,19 @@ Frank Energie); change them to match your supplier.
 venv\Scripts\python main.py
 ```
 
-Open the generated `output/simulatie_rapport_<timestamp>/index.html` in your browser.
-
-The first run downloads ~1 year of data and caches it in `data/cache/`. Later runs
-only fetch missing hours and are much faster.
+The report opens in your default browser when the run finishes. The first run
+downloads ~1 year of data and caches it in `data/cache/`. Later runs only fetch
+missing hours and are much faster.
 
 ---
 
-## Useful CLI flags
+## CLI
 
 ```text
-python main.py --days 365                 # history window to simulate
-                --output output           # report destination
-                --battery-capacity 5.0    # default battery size for Markdown summary only
-                --battery-charge-rate 2.4 # default inverter power (kW)
-                --fixed-rate 0.25         # fixed-contract import tariff (€/kWh)
+python main.py --days 365                           # history window (default: 365)
+                --output simulatie_rapport.html     # output file (default: simulatie_rapport_<timestamp>.html)
+                --no-open                           # do not open the report in the browser
 ```
-
-> The interactive report evaluates hardware from `battery_options.csv`, not from
-> the `--battery-*` flags. Those flags only affect the short Markdown summary.
 
 ---
 
@@ -167,12 +173,9 @@ Numbers may use Dutch decimals (`3,6`).
 
 ## What the run produces
 
-Each run creates `output/simulatie_rapport_<YYYYMMDD_HHMMSS>/`:
-
-| File | Description |
-|------|-------------|
-| `index.html` | **Main interactive report** — open in a browser. |
-| `samenvatting.md` | Short Markdown summary. |
+Each run writes a single HTML file — by default `simulatie_rapport_<YYYYMMDD_HHMMSS>.html`
+in the current directory. It opens in your browser automatically unless you pass
+`--no-open`.
 
 The HTML report includes:
 
@@ -181,11 +184,12 @@ The HTML report includes:
 - **Sortable ROI table** — every hardware × strategy combination.
 - **Interactive explorer** — pick hardware + strategy, see KPIs, ROI breakdown,
   monthly/hourly/seasonal charts, and a week-by-week sanity check (price, PV, house
-  load, import/export, battery SoC, EV charging, plug-in window).
+  load, import/export, battery SoC; EV lines only when EV data is configured).
 
-EV charging is scheduled per plug-in session. On a **dynamic** contract energy
-moves to the cheapest hours in that session; on a **fixed** contract the car charges
-immediately on plug-in. Without plug-status data the tool assumes 18:00–07:00.
+When EV charging is enabled, energy is scheduled per plug-in session. On a
+**dynamic** contract energy moves to the cheapest hours in that session; on a
+**fixed** contract the car charges immediately on plug-in. Without plug-status data
+the tool assumes 18:00–07:00.
 
 ---
 
@@ -197,15 +201,15 @@ reference baselines). They differ only in how the battery is controlled.
 | Key | Display name | Battery | Idea |
 |-----|--------------|---------|------|
 | `fixed` | — | no | Reference: fixed tariff, no battery. |
-| `dynamic` | — | no | Baseline: dynamic tariff, current PV, no battery (“do nothing”). |
+| `dynamic` | — | no | Baseline: dynamic tariff, current PV (if any), no battery (“do nothing”). |
 | `battery` | Overschotopslag | yes | Store PV surplus, discharge when needed. No price logic. |
 | `pvopt` | Zelfvoorziening | yes | Minimise grid exchange; cheap import for own use OK; never import-to-export. |
 | `combined` | Prijsarbitrage | yes | Full cost optimisation (LP, perfect foresight upper bound). |
 
 Battery options run all three strategies; PV-only options run as `dynamic`.
 
-Savings and ROI are always vs. **“niets doen”** (dynamic contract, current PV, no
-battery).
+Savings and ROI are always vs. **“niets doen”** (dynamic contract, no battery;
+with measured PV if configured, otherwise without).
 
 ---
 
@@ -226,12 +230,31 @@ Everything tunable lives in [`config.py`](config.py) unless noted.
 | `dynamic_import_price()` / `dynamic_export_price()` | Central price formulas used everywhere. |
 | `ENABLE_SALDERING` | Defined but **not yet wired** — saldering is always off in calculations today. |
 
+**End-user price per kWh** (dynamic contract), where `spot` is the day-ahead
+market price in €/kWh **excl. VAT**:
+
+```
+import (€/kWh) = spot × VAT_RATE + ENERGY_TAX_INCL_VAT + PURCHASE_FEE_INCL_VAT
+export (€/kWh) = spot × VAT_RATE + FEEDIN_FEE_INCL_VAT
+```
+
+Example with defaults (`VAT_RATE = 1.21`, energy tax `0.1108`, purchase fee
+`0.0182`, feed-in fee `0.0182`, spot = `0.10` €/kWh):
+
+```
+import = 0.10 × 1.21 + 0.1108 + 0.0182 = 0.2490 €/kWh
+export = 0.10 × 1.21 + 0.0182         = 0.1392 €/kWh
+```
+
+Fixed contract uses `FIXED_RATE` for import and `FIXED_FEED_IN_TARIFF` for export.
+
 ### Hardware & investment
 
 | Parameter | What it controls |
 |-----------|------------------|
 | `HARDWARE_CSV` | Path to hardware options CSV. |
-| `PV_CURRENT_WP` | Existing PV array size (Wp) for scaling extra panels. |
+| `PV_CURRENT_WP` | Existing PV array size (Wp); set `0` or `None` without a PV sensor. |
+| `PV_YIELD_KWH_PER_KWP_YEAR` | Synthetic PV yield when there is no production sensor. |
 | `INVESTMENT_VAT_RECLAIMABLE` | ROI uses ex- or incl.-VAT purchase price. |
 | `battery_options.csv` | Candidate packages and prices. |
 
@@ -239,7 +262,7 @@ Everything tunable lives in [`config.py`](config.py) unless noted.
 
 | Parameter | What it controls |
 |-----------|------------------|
-| `BATTERY_*` | Default size/power for Markdown summary; CSV overrides in report. |
+| `BATTERY_*` | Default size/power for internal reference; CSV overrides in report. |
 | `BATTERY_CYCLE_LIFE`, `BATTERY_EOL_CAPACITY`, `BATTERY_LIFETIME_YEARS` | Degradation model. |
 | `BATTERY_ROUND_TRIP_EFFICIENCY` | Round-trip efficiency. |
 
@@ -248,23 +271,8 @@ Everything tunable lives in [`config.py`](config.py) unless noted.
 | Parameter | What it controls |
 |-----------|------------------|
 | `EV_MAX_CHARGE_RATE_KW` | Max charge power. |
-| `EV_PLUG_STATUS_SENSOR` | Plug status entity; **leave empty** to skip (fallback schedule). |
-
-### Home Assistant sensors
-
-| Parameter | Required? | Used by simulation? |
-|-----------|-----------|---------------------|
-| `GRID_IMPORT_SENSOR` | **Yes** | Yes |
-| `GRID_EXPORT_SENSOR` | **Yes** | Yes |
-| `PV_PRODUCTION_SENSOR` | **Yes** | Yes |
-| `EV_CHARGING_SENSOR` | **Yes** | Yes |
-| `EV_PLUG_STATUS_SENSOR` | Recommended | Yes (better EV scheduling) |
-| `PRESENCE_GLOBAL_SENSOR` | No — leave `""` to skip | No (fetched only if set) |
-| `PERSON_1_SENSOR`, `PERSON_2_SENSOR` | No — leave `""` to skip | No |
-| `WEATHER_SENSOR` | No — leave `""` to skip | No |
-
-Presence and weather are optional extras; the core simulation does not depend on
-them. Empty sensor IDs are not fetched.
+| `EV_CHARGING_SENSOR` | **Optional** — set `None` or `""` to disable EV entirely. |
+| `EV_PLUG_STATUS_SENSOR` | Plug status entity; only used when EV charging is enabled. |
 
 ### Algorithm thresholds
 
@@ -287,9 +295,8 @@ data/loader.py           Fetch + cache HA history and spot prices
 data/processor.py        Clean data, schedule EV charging, price oracles
 simulation/simulator.py  Simulation engine + financials + LP optimisers
 analysis/html_reporter.py Interactive HTML report
-analysis/reporter.py     Wrapper (HTML + Markdown)
+analysis/reporter.py     Wrapper (HTML output)
 
-find_sensors.py          List HA entities to find sensor IDs
 consumption.py           Standalone helper: hourly consumption profile export
 inspect_cache.py         Peek into a cached pickle
 docs/ARCHITECTURE.md     Design deep-dive and caveats
@@ -309,7 +316,7 @@ docs/ARCHITECTURE.md     Design deep-dive and caveats
 2. **Current tree is sanitized** — `config.py` uses placeholder sensor IDs; real
    credentials belong only in local `authconfig.py`.
 
-3. **Generated output** (`output/`) and **cache** (`data/cache/`) are gitignored and
+3. **Generated reports** (`simulatie_rapport_*.html`) and **cache** (`data/cache/`) are gitignored and
    contain your personal energy data — do not commit them.
 
 ### Scrubbing git history
@@ -340,5 +347,4 @@ After either option: verify with `git log -p | findstr /i "HA_TOKEN homeassistan
 
 ## License
 
-No license file is included yet. If you fork this, treat it as source-available
-prototype code until a license is added.
+Released into the public domain under [The Unlicense](LICENSE.md).
