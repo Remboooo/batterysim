@@ -18,6 +18,21 @@ from config import (
     BATTERY_MIN_SOC,
     BATTERY_MAX_SOC,
     BATTERY_ROUND_TRIP_EFFICIENCY,
+    BATTERY_EOL_CAPACITY,
+    BATTERY_CYCLE_LIFE,
+    BATTERY_LIFETIME_YEARS,
+    INVESTMENT_VAT_RECLAIMABLE,
+    ENABLE_SALDERING,
+    HARDWARE_CSV,
+    PV_YIELD_KWH_PER_KWP_YEAR,
+    TIME_RESOLUTION_MINUTES,
+    FORECAST_HORIZON_HOURS,
+    ARBITRAGE_CHEAP_QUANTILE,
+    ARBITRAGE_DISCHARGE_QUANTILE,
+    ARBITRAGE_EXPENSIVE_QUANTILE,
+    ARBITRAGE_SOLAR_RESERVE_MAX_FRAC,
+    ARBITRAGE_MIN_GRID_CHARGE_KWH,
+    SOLAR_ORACLE_HORIZON_HOURS,
     VAT_RATE,
     ENERGY_TAX_INCL_VAT,
     PURCHASE_FEE_INCL_VAT,
@@ -25,9 +40,6 @@ from config import (
     EV_MAX_CHARGE_RATE_KW,
     FIXED_RATE,
     FIXED_FEED_IN_TARIFF,
-    BATTERY_EOL_CAPACITY,
-    BATTERY_CYCLE_LIFE,
-    INVESTMENT_VAT_RECLAIMABLE,
     has_ev_charging,
     dynamic_import_price,
     dynamic_export_price,
@@ -36,6 +48,27 @@ from config import (
 # Korte aanduiding van de prijsbasis voor de investering (afhankelijk van of de BTW
 # op de batterij terugvorderbaar is). Zonnepanelen kennen sowieso 0% BTW.
 _VAT_BASIS_LABEL = "excl. BTW" if INVESTMENT_VAT_RECLAIMABLE else "incl. BTW"
+
+
+def _nl_pct(frac: float) -> str:
+    """Fractie (0–1) als percentage-string met Nederlandse komma."""
+    pct = frac * 100
+    if abs(pct - round(pct)) < 1e-9:
+        return f"{int(round(pct))}%"
+    return f"{pct:.1f}%".replace(".", ",")
+
+
+def _battery_assumptions_summary() -> str:
+    """Korte Nederlandse samenvatting van bruikbare capaciteit en rendement."""
+    usable = BATTERY_MAX_SOC - BATTERY_MIN_SOC
+    min_pct = _nl_pct(BATTERY_MIN_SOC)
+    max_pct = _nl_pct(BATTERY_MAX_SOC)
+    usable_pct = _nl_pct(usable)
+    eff_pct = _nl_pct(BATTERY_ROUND_TRIP_EFFICIENCY)
+    return (
+        f"Batterijaannames: bruikbare opslag {usable_pct} van capaciteit "
+        f"(SoC tussen {min_pct} en {max_pct}), round-trip-efficiëntie {eff_pct}."
+    )
 
 
 class HTMLSimulationReporter:
@@ -454,6 +487,7 @@ refreshAll();
     <p class="roi-note">Levensduur = effectieve jaren tot {int(BATTERY_EOL_CAPACITY * 100)}% restcapaciteit (kalender- + cyclusveroudering).
        Terugverdientijd is eenvoudig (jaar 1, volle capaciteit); het resultaat over de levensduur
        verrekent de capaciteitsdaling.</p>
+    <p class="roi-note">{html.escape(_battery_assumptions_summary())}</p>
 </div>
 
 <script>
@@ -551,6 +585,148 @@ function sortRanking(i){{
 buildRanking();
 </script>
 """
+
+    # -------------------------------------------------------------------------
+    # Modelaanames & configuratie (context voor de resultaten)
+    # -------------------------------------------------------------------------
+
+    def _build_assumptions_section(self, detail: Optional[Dict]) -> str:
+        """Blok met configureerbare aannames die nog niet in prijs- of strategie-uitleg staan."""
+        assumptions = (detail or {}).get('assumptions', {})
+        has_meas_pv = assumptions.get('has_measured_pv', True)
+        pv_wp = int(assumptions.get('pv_current_wp', 0) or 0)
+        period_start = assumptions.get('period_start')
+        period_end = assumptions.get('period_end')
+        period_hours = assumptions.get('period_hours')
+        saldering = "aan" if ENABLE_SALDERING else "uit"
+        vat_basis = (
+            '"Prijs ex BTW" (BTW terugvorderbaar op batterij/omvormer)'
+            if INVESTMENT_VAT_RECLAIMABLE
+            else '"Prijs incl BTW" (BTW is een echte kostenpost)'
+        )
+
+        period_line = "periode uit opgehaalde energiedata"
+        if period_start and period_end:
+            hours_note = f", {period_hours:,} uur".replace(',', '.') if period_hours else ""
+            period_line = f"{period_start} – {period_end}{hours_note}"
+
+        simulation_formula = f"""tijdstap        = {TIME_RESOLUTION_MINUTES} minuten
+                              # TIME_RESOLUTION_MINUTES → uurlijkse energiebalans
+
+simulatieperiode = {period_line}
+saldering        = {saldering}     # ENABLE_SALDERING
+                              # import en export worden apart gewaardeerd"""
+
+        hardware_formula = f"""hardware_csv  = {HARDWARE_CSV}
+                              # HARDWARE_CSV — kandidaatcombinaties en aanschafprijzen
+
+per optie:
+  investering = som van de gekozen CSV-regels
+  prijsbasis  = {vat_basis}
+                # INVESTMENT_VAT_RECLAIMABLE; zonnepanelen: BTW 0% (incl = ex)
+  capaciteit  = opslag uit CSV (kWh) — per gekozen hardware-optie
+  vermogen    = omvormervermogen uit CSV (kW) — max laden én ontladen"""
+
+        if has_meas_pv and pv_wp > 0:
+            pv_formula = f"""huidige_pv_wp = {pv_wp} Wp          # PV_CURRENT_WP
+
+pv_gemeten(u) = uurlijkse PV-opwek uit energiedata (kWh)
+
+pv_optie(u)   = pv_gemeten(u) × (pv_extra_wp + huidige_pv_wp) / huidige_pv_wp
+              # lineaire opschaling bij extra panelen uit de CSV"""
+            pv_note = (
+                "Gemeten PV-profiel uit Home Assistant; extra Wp uit de hardware-CSV "
+                "worden lineair opgeschaald."
+            )
+        else:
+            pv_formula = f"""pv_yield      = {PV_YIELD_KWH_PER_KWP_YEAR:g} kWh/kWp/jaar
+                              # PV_YIELD_KWH_PER_KWP_YEAR
+
+pv_synthetisch(u) = gewicht(u) × (pv_extra_wp / 1000) × pv_yield / som(gewicht)
+                  # NL-achtig uur-/seizoensprofiel; geen meetsensor"""
+            pv_note = (
+                "Geen gemeten PV: hypothetische opties krijgen een gesynthetisch "
+                "jaarprofiel op basis van de extra Wp uit de CSV."
+            )
+
+        eol_pct = int(BATTERY_EOL_CAPACITY * 100)
+        degradation_formula = f"""eol_capaciteit = {BATTERY_EOL_CAPACITY:g}          # BATTERY_EOL_CAPACITY ({eol_pct}% restcapaciteit)
+budget         = 1 − eol_capaciteit       # capaciteitsverlies tot einde levensduur
+
+cycli_per_jaar = 0.5 × som(laden) / capaciteit × (365 / simulatiedagen)
+               # full-equivalent cycli; vergelijkbaar tussen strategieën
+
+kalender_fade  = budget / {BATTERY_LIFETIME_YEARS:g}              # BATTERY_LIFETIME_YEARS
+cyclus_fade    = budget × cycli_per_jaar / {BATTERY_CYCLE_LIFE:g}   # BATTERY_CYCLE_LIFE
+
+effectieve_levensduur = 1 / (1/{BATTERY_LIFETIME_YEARS:g} + cycli_per_jaar/{BATTERY_CYCLE_LIFE:g})
+gem_capaciteit        = (1 + eol_capaciteit) / 2   # lineair dalend over de levensduur
+
+jaarbesparing_gem  = jaar1_besparing × gem_capaciteit
+lifetime_net       = jaarbesparing_gem × effectieve_levensduur − investering
+rendement_per_jaar = lifetime_net / effectieve_levensduur / investering × 100%"""
+
+        forecast_formula = f"""FORECAST_HORIZON_HOURS = {FORECAST_HORIZON_HOURS:g}
+                              # rollend vooruitzicht voor prijspercentielen
+
+fwd_cheap(u)     = percentiel(spot[u : u+{FORECAST_HORIZON_HOURS:g}], {ARBITRAGE_CHEAP_QUANTILE:g})
+                   # ARBITRAGE_CHEAP_QUANTILE — goedkoop → netladen (heuristiek)
+
+fwd_discharge(u) = percentiel(spot[u : u+{FORECAST_HORIZON_HOURS:g}], {ARBITRAGE_DISCHARGE_QUANTILE:g})
+                   # ARBITRAGE_DISCHARGE_QUANTILE — ontlaad naar huis
+
+fwd_expensive(u) = percentiel(spot[u : u+{FORECAST_HORIZON_HOURS:g}], {ARBITRAGE_EXPENSIVE_QUANTILE:g})
+                   # ARBITRAGE_EXPENSIVE_QUANTILE — duur uur
+
+fwd_excess_solar(u) = som(max(0, pv − last) over [u : u+{SOLAR_ORACLE_HORIZON_HOURS:g}])
+                      # SOLAR_ORACLE_HORIZON_HOURS — verwacht PV-overschot
+
+# Alleen bij de heuristische fallback (Overschotopslag / LP mislukt):
+solar_reserve_max = capaciteit × {ARBITRAGE_SOLAR_RESERVE_MAX_FRAC:g}   # ARBITRAGE_SOLAR_RESERVE_MAX_FRAC
+min_net_lading    = {ARBITRAGE_MIN_GRID_CHARGE_KWH:g} kWh/uur           # ARBITRAGE_MIN_GRID_CHARGE_KWH"""
+
+        blocks = [
+            ("Simulatieperiode & tijdstap",
+             "Op welke tijdschaal en over welke periode de energiebalans wordt doorgerekend.",
+             simulation_formula),
+            ("Hardware & investering",
+             "Hoe aanschafcombinaties en prijzen uit de CSV in de ROI komen.",
+             hardware_formula),
+            ("PV-profiel",
+             pv_note,
+             pv_formula),
+            ("Batterijslijtage & levensduur",
+             "Degradatiemodel achter levensduur, gemiddelde capaciteit en het resultaat over de levensduur. "
+             "Zie ook de ROI-opbouw in de verkenner.",
+             degradation_formula),
+            ("Vooruitblik & prijsdrempels",
+             "Prijs- en PV-orakels voor de heuristische Overschotopslag en als LP-fallback. "
+             "Zelfvoorziening en Prijsarbitrage gebruiken perfecte vooruitblik (lineaire optimalisatie).",
+             forecast_formula),
+        ]
+
+        cards = []
+        for title, intro, formula in blocks:
+            cards.append(f"""
+                <div class="scenario-card">
+                    <h4>{html.escape(title)}</h4>
+                    <p>{html.escape(intro)}</p>
+                    <details class="algo-details">
+                        <summary>Toon formules</summary>
+                        <pre class="price-formula">{html.escape(formula)}</pre>
+                    </details>
+                </div>""")
+
+        return f"""
+                    <div class="explainer-block" id="modelaanames">
+                        <h3>Modelaanames &amp; configuratie</h3>
+                        <p>Waarden komen uit je lokale <code>config.py</code> tenzij ze per hardware-optie
+                           uit <code>{html.escape(HARDWARE_CSV)}</code> komen. 
+                           Contractprijzen en batterijstrategieën staan in de volgende secties.</p>
+                        <div class="assumptions-stack">
+                            {''.join(cards)}
+                        </div>
+                    </div>"""
 
     # -------------------------------------------------------------------------
     # Contracten & prijsopbouw
@@ -825,6 +1001,7 @@ voor elke sessie:
                 <p class="insight">Alle besparingen en terugverdientijden worden vergeleken met
                    <strong>"niets doen"</strong>: een dynamisch contract met {baseline_pv} en geen batterij.
                    Saldering is uitgeschakeld conform de wet (2027).</p>
+                <p class="insight">{html.escape(_battery_assumptions_summary())}</p>
             <div class="algo-card" style="border-left:4px solid steelblue;">
                 <h4>🔋 Overschotopslag</h4>
                 <p>Slaat overdag zonne-overschot op voor gebruik later op de dag — puur op
@@ -864,21 +1041,21 @@ voor elke sessie:
 
         return strategies_html + ev_section
 
-    def _build_explanation_section(self, baseline_pv: str) -> str:
-        """Bundel prijsopbouw, strategieën en algoritme onder één uitklapbare kop."""
+    def _build_explanation_section(self, baseline_pv: str, detail: Optional[Dict] = None) -> str:
+        """Bundel aannames, prijsopbouw, strategieën en algoritme onder één uitklapbare kop."""
         ev_note = " en hoe EV-laden wordt ingepland" if has_ev_charging() else ""
         return f"""
         <div class="section" id="uitleg">
             <details class="explainer-details">
                 <summary class="explainer-summary">
-                    <span class="explainer-title">Uitleg</span>
-                    <span class="explainer-tagline">Hoe vaste en dynamische contracten worden
-                    geprijsd, en hoe de drie batterijstrategieën werken{ev_note}
-                    (inclusief pseudocode).</span>
+                    <span class="explainer-title">Uitleg, aannames en configuratie</span>
+                    <span class="explainer-tagline">Hoe contracten worden geprijsd, hoe de drie batterijstrategieën werken{ev_note}, 
+                    en overige modelparameters (uit <code>config.py</code>).</span>
                 </summary>
                 <div class="explainer-body">
                     {self._build_pricing_section()}
                     {self._build_battery_strategies_section(baseline_pv)}
+                    {self._build_assumptions_section(detail)}
                 </div>
             </details>
         </div>
@@ -965,7 +1142,7 @@ voor elke sessie:
                 </div>"""
 
         ranking_section = self._build_ranking_section(ranking_df)
-        explanation_section = self._build_explanation_section(baseline_pv)
+        explanation_section = self._build_explanation_section(baseline_pv, detail)
         report_meta = self._build_report_meta(detail)
 
         explorer_section = data_script = explorer_js = ""
@@ -1063,6 +1240,8 @@ voor elke sessie:
                             border-radius:6px; border:1px solid #dde3ea; margin:10px 0 0;
                             overflow-x:auto; font-family:'Consolas','SF Mono',Menlo,monospace;
                             font-size:0.82rem; line-height:1.5; white-space:pre; }
+        .assumptions-stack { display:flex; flex-direction:column; gap:16px; margin-top:12px; }
+        .assumptions-stack .scenario-card { width:100%; box-sizing:border-box; }
         """
 
         return f"""<!DOCTYPE html>
