@@ -306,7 +306,6 @@ analysis/html_reporter.py Interactive HTML report
 analysis/reporter.py     Wrapper (HTML output)
 
 consumption.py           Standalone helper: hourly consumption profile export
-inspect_cache.py         Peek into a cached pickle
 docs/ARCHITECTURE.md     Design deep-dive and caveats
 ```
 

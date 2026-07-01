@@ -248,10 +248,9 @@ Cleaned up (recoverable via git history if needed):
   to the HTML reporter). The old matplotlib chart suite was superseded by
   `html_reporter.py` and removed.
 
-Standalone helpers that remain (not part of the main pipeline, kept on purpose):
+Standalone helper that remains (not part of the main pipeline, kept on purpose):
 
 - **`consumption.py`** — dump an hourly consumption profile to CSV.
-- **`inspect_cache.py`** — peek into a cached pickle.
 
 ---
 
