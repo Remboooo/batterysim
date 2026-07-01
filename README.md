@@ -48,6 +48,7 @@ Per sensor, set `*_ENERGY_FACTOR` in `config.py` so hourly deltas become kWh:
 | `PV_PRODUCTION_SENSOR` + `PV_CURRENT_WP` | Measured PV production and installed peak (Wp) | No existing PV in the simulation; only hypothetical PV additions from the hardware CSV are modelled (synthetic profile). |
 | `EV_CHARGING_SENSOR` | EV energy charged today | EV is excluded from simulation and report charts. |
 | `EV_PLUG_STATUS_SENSOR` | Plug-in/out status | Fallback schedule 18:00–07:00 (only when `EV_CHARGING_SENSOR` is set). |
+| `EV_PLUGGED_STATUS_VALUES` | HA state strings that mean plugged in | Case-insensitive list; check states in Developer tools. |
 | `*_ENERGY_FACTOR` | Unit conversion to kWh (`× FACTOR / 1000`) | `1000` for kWh counters, `1` for Wh counters. |
 
 Set optional sensors to `None` or `""` in [`config.py`](config.py) to skip them.
@@ -279,6 +280,7 @@ Fixed contract uses `FIXED_RATE` for import and `FIXED_FEED_IN_TARIFF` for expor
 | `EV_MAX_CHARGE_RATE_KW` | Max charge power. |
 | `EV_CHARGING_SENSOR` | **Optional** — set `None` or `""` to disable EV entirely. |
 | `EV_PLUG_STATUS_SENSOR` | Plug status entity; only used when EV charging is enabled. |
+| `EV_PLUGGED_STATUS_VALUES` | State strings that count as plugged in (case-insensitive). |
 
 ### Algorithm thresholds
 

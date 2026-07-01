@@ -49,7 +49,8 @@ energy-charts.info ┘   (fetch+cache)     (clean + oracles)     (battery + €)
      energy. If plug data is missing it falls back to an 18:00–07:00 window and the
      two schedules are equal. `run_simulation` picks the column by scenario. Plug
      status is fetched via `DataLoader.fetch_ha_state_series` (categorical states,
-     hourly forward-filled) and mapped to 0/1 by `plug_state_to_bool`.
+     hourly forward-filled) and mapped to 0/1 by `plug_state_to_bool` using
+     `EV_PLUGGED_STATUS_VALUES` from config.
    - **Price "oracles"** (`add_rolling_forecasts`): forward-looking rolling price
      thresholds over the next `FORECAST_HORIZON_HOURS` (`fwd_cheap`,
      `fwd_discharge`, `fwd_expensive`, computed at the configurable

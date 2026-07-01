@@ -25,6 +25,7 @@ from config import (
     PV_PRODUCTION_SENSOR,
     EV_CHARGING_SENSOR,
     EV_PLUG_STATUS_SENSOR,
+    EV_PLUGGED_STATUS_VALUES,
     GRID_IMPORT_ENERGY_FACTOR,
     GRID_EXPORT_ENERGY_FACTOR,
     PV_PRODUCTION_ENERGY_FACTOR,
@@ -148,14 +149,9 @@ class DataLoader:
         """Zet EV plug-status-strings om naar 0/1 (1 = stekker zit in de auto)."""
         if states is None or states.empty:
             return pd.Series(dtype=int)
+        plugged = {v.lower().strip() for v in EV_PLUGGED_STATUS_VALUES}
         s = states.astype(str).str.lower().str.strip()
-        disconnected = (
-            s.isin(['', 'a', 'unavailable', 'unknown', 'none', 'nan', '0', 'off', 'false'])
-            | s.str.contains('disconnect', na=False)
-            | s.str.contains('niet verbonden', na=False)
-            | s.str.contains('losgekoppeld', na=False)
-        )
-        return (~disconnected).astype(int)
+        return s.isin(plugged).astype(int)
 
     def fetch_fraunhofer_prices(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
         """

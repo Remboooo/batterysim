@@ -8,7 +8,7 @@ Use cumulative daily energy counters (kWh/Wh, reset at midnight) for all
 energy sensors. See README.md for details.
 """
 
-from typing import Optional, Union
+from typing import List, Optional, Union
 
 # Batterijconfiguratie
 BATTERY_CAPACITY_KWH = 5.0  # Batterijcapaciteit in kWh
@@ -97,6 +97,13 @@ PV_PRODUCTION_SENSOR: Optional[str] = "sensor.YOUR_PV_ENERGY_TODAY"
 EV_CHARGING_SENSOR: Optional[str] = "sensor.YOUR_EV_ENERGY_TODAY"
 # Optioneel: None of "" — alleen relevant als EV_CHARGING_SENSOR is ingesteld.
 EV_PLUG_STATUS_SENSOR: Optional[str] = "sensor.YOUR_EV_PLUG_STATUS"
+# Waarden van EV_PLUG_STATUS_SENSOR die als ingeplugd tellen (case-insensitive).
+# Controleer de mogelijke states in HA onder Developer tools → States.
+EV_PLUGGED_STATUS_VALUES: List[str] = [
+    "ev connected",
+    "waiting for ev",
+    "charging",
+]
 
 # Omrekening cumulatieve teller → kWh per uur: kWh = uur_delta × FACTOR / 1000
 #   Wh-teller  → FACTOR = 1
