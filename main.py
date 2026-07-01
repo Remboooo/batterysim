@@ -16,9 +16,6 @@ from setup_check import require_local_config
 require_local_config()
 
 from config import (
-    BATTERY_CAPACITY_KWH,
-    BATTERY_MAX_CHARGE_RATE_KW,
-    BATTERY_MAX_DISCHARGE_RATE_KW,
     BATTERY_ROUND_TRIP_EFFICIENCY,
     FIXED_RATE,
     FIXED_FEED_IN_TARIFF,
@@ -90,10 +87,8 @@ def parse_arguments():
 def print_config():
     print("\nHuidige Configuratie:")
     print("=" * 50)
-    print("Batterij (standaard voor interne referentie):")
-    print(f"  Capaciteit: {BATTERY_CAPACITY_KWH} kWh")
-    print(f"  Max. laadvermogen: {BATTERY_MAX_CHARGE_RATE_KW} kW")
-    print(f"  Max. ontlaadvermogen: {BATTERY_MAX_DISCHARGE_RATE_KW} kW")
+    print("Batterij:")
+    print(f"  Hardware-opties uit: {HARDWARE_CSV}")
     print(f"  Rondetapefficiëntie: {BATTERY_ROUND_TRIP_EFFICIENCY * 100}%")
 
     print("\nContract:")

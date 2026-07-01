@@ -10,10 +10,7 @@ energy sensors. See README.md for details.
 
 from typing import List, Optional, Union
 
-# Batterijconfiguratie
-BATTERY_CAPACITY_KWH = 5.0  # Batterijcapaciteit in kWh
-BATTERY_MAX_CHARGE_RATE_KW = 2.4  # Maximaal laadvermogen in kW
-BATTERY_MAX_DISCHARGE_RATE_KW = 2.4  # Maximaal ontlaadvermogen in kW
+# Batterijconfiguratie (capaciteit en vermogen komen uit battery_options.csv)
 BATTERY_MIN_SOC_PERCENT = 0.0  # Minimale State of Charge (0-1)
 BATTERY_ROUND_TRIP_EFFICIENCY = 0.90  # Rondetapefficiëntie (0-1)
 BATTERY_DEGRADATION_PER_YEAR = 0.02  # Jaarlijkse degradatie (0-1)

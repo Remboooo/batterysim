@@ -13,9 +13,6 @@ from scipy.optimize import linprog
 from scipy import sparse
 
 from config import (
-    BATTERY_CAPACITY_KWH,
-    BATTERY_MAX_CHARGE_RATE_KW,
-    BATTERY_MAX_DISCHARGE_RATE_KW,
     BATTERY_MIN_SOC_PERCENT,
     BATTERY_ROUND_TRIP_EFFICIENCY,
     BATTERY_LIFETIME_YEARS,
@@ -63,10 +60,8 @@ class EnergySimulator:
         data_dict = self.data_loader.load_all_data(days_back)
         return self.data_processor.prepare_simulation_data(data_dict)
 
-    def run_simulation(self, prepared_data: pd.DataFrame, scenario: str = "combined", 
-                      capacity: float = BATTERY_CAPACITY_KWH, 
-                      charge_rate: float = BATTERY_MAX_CHARGE_RATE_KW, 
-                      discharge_rate: float = BATTERY_MAX_DISCHARGE_RATE_KW,
+    def run_simulation(self, prepared_data: pd.DataFrame, scenario: str,
+                      capacity: float, charge_rate: float, discharge_rate: float,
                       wear_cost_per_kwh: float = 0.0) -> SimulationResult:
         """
         Voer een razendsnelle array-gebaseerde simulatie uit.
