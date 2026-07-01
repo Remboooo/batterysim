@@ -269,7 +269,7 @@ Fixed contract uses `FIXED_RATE` for import and `FIXED_FEED_IN_TARIFF` for expor
 
 | Parameter | What it controls |
 |-----------|------------------|
-| `BATTERY_*` | Default size/power for internal reference; CSV overrides in report. |
+| `BATTERY_MIN_SOC`, `BATTERY_MAX_SOC` | Usable SoC window as a fraction of nominal capacity (0–1). Typical safe margins: 0.10 and 0.90. |
 | `BATTERY_CYCLE_LIFE`, `BATTERY_EOL_CAPACITY`, `BATTERY_LIFETIME_YEARS` | Degradation model. |
 | `BATTERY_ROUND_TRIP_EFFICIENCY` | Round-trip efficiency. |
 

@@ -153,7 +153,8 @@ missed. Grid import/export are capped at a large finite value to stay bounded un
 negative prices; curtailment lets it drop PV when the all-in export price is negative.
 
 Efficiency: round-trip `BATTERY_ROUND_TRIP_EFFICIENCY` is split as `sqrt(eff)` per
-direction. SoC is tracked in kWh; cycle count accumulates `0.5 × charge/capacity`
+direction. SoC is tracked in kWh within `[capacity × BATTERY_MIN_SOC, capacity × BATTERY_MAX_SOC]`
+(fractions 0–1 of nameplate capacity); cycle count accumulates `0.5 × charge/capacity`
 in every strategy (so cycles/year — and thus the degradation lifetime — are
 comparable). The `fixed`/`dynamic` baselines use the heuristic loop with no battery.
 

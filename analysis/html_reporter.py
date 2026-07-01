@@ -15,7 +15,8 @@ from typing import Dict, Optional
 from pathlib import Path
 
 from config import (
-    BATTERY_MIN_SOC_PERCENT,
+    BATTERY_MIN_SOC,
+    BATTERY_MAX_SOC,
     BATTERY_ROUND_TRIP_EFFICIENCY,
     VAT_RATE,
     ENERGY_TAX_INCL_VAT,
@@ -630,7 +631,8 @@ uurkosten(u) = import(u) × importprijs(u) − export(u) × exportprijs(u)"""
     def _build_battery_strategies_section(self, baseline_pv: str) -> str:
         """Uitleg en pseudocode van de drie batterijstrategieën (en optioneel EV)."""
         eff = BATTERY_ROUND_TRIP_EFFICIENCY
-        min_soc = BATTERY_MIN_SOC_PERCENT
+        min_soc = BATTERY_MIN_SOC
+        max_soc = BATTERY_MAX_SOC
         vat = f"{VAT_RATE:g}"
         eb = f"{ENERGY_TAX_INCL_VAT:g}"
         inkoop = f"{PURCHASE_FEE_INCL_VAT:g}"
@@ -644,11 +646,13 @@ uurkosten(u) = import(u) × importprijs(u) − export(u) × exportprijs(u)"""
   vermogen     = omvormervermogen (kW)        # geldt voor laden én ontladen
 
 CONSTANTEN (uit config.py)
-  min_soc_frac = {min_soc:g}                         # BATTERY_MIN_SOC_PERCENT
+  min_soc_frac = {min_soc:g}                         # BATTERY_MIN_SOC
+  max_soc_frac = {max_soc:g}                         # BATTERY_MAX_SOC
   rendement    = {eff:g}                        # BATTERY_ROUND_TRIP_EFFICIENCY (round-trip)
                                             # per richting: wortel(rendement)
 
 min_soc = capaciteit * min_soc_frac
+max_soc = capaciteit * max_soc_frac
 soc     = min_soc
 voor elk uur:
     netto = huisverbruik + ev_laden - pv_opwek
@@ -656,7 +660,7 @@ voor elk uur:
     # 1) PV-overschot opslaan
     als netto < 0:
         overschot = -netto
-        laad      = min(overschot, vermogen, vrije_ruimte(soc, capaciteit))
+        laad      = min(overschot, vermogen, vrije_ruimte(soc, max_soc))
         soc       = soc + laad * wortel(rendement)
 
     # 2) Tekort dekken uit de batterij
@@ -678,7 +682,8 @@ PARAMETERS (uit de gekozen hardware-optie)
   vermogen   = omvormervermogen (kW)              # max laden én ontladen per uur
 
 CONSTANTEN (uit config.py)
-  min_soc_frac   = {min_soc:g}                            # BATTERY_MIN_SOC_PERCENT
+  min_soc_frac   = {min_soc:g}                            # BATTERY_MIN_SOC
+  max_soc_frac   = {max_soc:g}                            # BATTERY_MAX_SOC
   rendement      = {eff:g}                           # BATTERY_ROUND_TRIP_EFFICIENCY (per richting: wortel)
   importprijs(u) = spot(u) * {vat} + {eb} + {inkoop}   # spot*BTW + energiebelasting + inkoopvergoeding
   exportprijs(u) = spot(u) * {vat} + {verkoop}         # spot*BTW + verkoopvergoeding (geen energiebelasting)
@@ -691,7 +696,7 @@ BESLISSINGEN per uur u (in kWh, alle >= 0 tenzij anders):
   laad(u)    in [0, vermogen]                     # uit net of PV
   ontlaad(u) in [0, vermogen]                     # naar huis of net
   curtail(u) in [0, pv(u)]                         # PV bewust niet benutten (bij negatieve prijs)
-  soc(u)     in [capaciteit*min_soc_frac, capaciteit]
+  soc(u)     in [capaciteit*min_soc_frac, capaciteit*max_soc_frac]
 
 MINIMALISEER  som over alle uren u van:
     import(u) * importprijs(u)  -  export(u) * exportprijs(u)  +  laad(u) * slijtagekost
@@ -722,7 +727,8 @@ PARAMETERS (uit de gekozen hardware-optie)
   vermogen   = omvormervermogen (kW)
 
 CONSTANTEN (uit config.py)
-  min_soc_frac   = {min_soc:g}                            # BATTERY_MIN_SOC_PERCENT
+  min_soc_frac   = {min_soc:g}                            # BATTERY_MIN_SOC
+  max_soc_frac   = {max_soc:g}                            # BATTERY_MAX_SOC
   rendement      = {eff:g}                           # BATTERY_ROUND_TRIP_EFFICIENCY (per richting: wortel)
   importprijs(u) = spot(u) * {vat} + {eb} + {inkoop}   # spot*BTW + energiebelasting + inkoopvergoeding
   exportprijs(u) = spot(u) * {vat} + {verkoop}         # spot*BTW + verkoopvergoeding
@@ -733,7 +739,7 @@ BESLISSINGEN per uur u (in kWh, alle >= 0):
   laad(u)    in [0, vermogen]                      # uit PV of net (net mag, voor eigen verbruik)
   ontlaad(u) in [0, vermogen]
   curtail(u) in [0, pv(u)] alleen als exportprijs(u) < 0   # anders verkoop je geen PV weg
-  soc(u)     in [capaciteit*min_soc_frac, capaciteit]
+  soc(u)     in [capaciteit*min_soc_frac, capaciteit*max_soc_frac]
 
 MINIMALISEER  som over alle uren u van:
     import(u) * importprijs(u)  +  export(u) * (Pmax - exportprijs(u))

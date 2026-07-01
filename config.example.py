@@ -11,7 +11,8 @@ energy sensors. See README.md for details.
 from typing import List, Optional, Union
 
 # Batterijconfiguratie (capaciteit en vermogen komen uit battery_options.csv)
-BATTERY_MIN_SOC_PERCENT = 0.0  # Minimale State of Charge (0-1)
+BATTERY_MIN_SOC = 0.0   # Ondergrens bruikbare SoC als fractie van nominale capaciteit (0–1)
+BATTERY_MAX_SOC = 1.0   # Bovengrens bruikbare SoC als fractie van nominale capaciteit (0–1)
 BATTERY_ROUND_TRIP_EFFICIENCY = 0.90  # Rondetapefficiëntie (0-1)
 BATTERY_DEGRADATION_PER_YEAR = 0.02  # Jaarlijkse degradatie (0-1)
 BATTERY_LIFETIME_YEARS = 15  # Kalenderlevensduur: jaren tot einde levensduur door enkel kalenderveroudering
@@ -128,8 +129,13 @@ ARBITRAGE_MIN_GRID_CHARGE_KWH = 0.05  # Minimale netlading per uur (voorkomt nut
 SOLAR_ORACLE_HORIZON_HOURS = 8        # Vooruitkijk-venster (uren) voor PV-overschot-reservering
 
 # Validatie van configuratieparameters
-# Zorg dat percentages tussen 0 en 1 liggen
-BATTERY_MIN_SOC_PERCENT = max(0.0, min(1.0, BATTERY_MIN_SOC_PERCENT))
+# Zorg dat SoC-fracties tussen 0 en 1 liggen en min < max
+BATTERY_MIN_SOC = max(0.0, min(1.0, BATTERY_MIN_SOC))
+BATTERY_MAX_SOC = max(0.0, min(1.0, BATTERY_MAX_SOC))
+if BATTERY_MIN_SOC >= BATTERY_MAX_SOC:
+    raise ValueError(
+        f"BATTERY_MIN_SOC ({BATTERY_MIN_SOC}) moet kleiner zijn dan BATTERY_MAX_SOC ({BATTERY_MAX_SOC})"
+    )
 BATTERY_ROUND_TRIP_EFFICIENCY = max(0.0, min(1.0, BATTERY_ROUND_TRIP_EFFICIENCY))
 BATTERY_DEGRADATION_PER_YEAR = max(0.0, min(1.0, BATTERY_DEGRADATION_PER_YEAR))
 EV_CHARGE_EFFICIENCY = max(0.0, min(1.0, EV_CHARGE_EFFICIENCY))

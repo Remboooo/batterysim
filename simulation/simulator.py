@@ -13,7 +13,8 @@ from scipy.optimize import linprog
 from scipy import sparse
 
 from config import (
-    BATTERY_MIN_SOC_PERCENT,
+    BATTERY_MIN_SOC,
+    BATTERY_MAX_SOC,
     BATTERY_ROUND_TRIP_EFFICIENCY,
     BATTERY_LIFETIME_YEARS,
     BATTERY_CYCLE_LIFE,
@@ -98,7 +99,8 @@ class EnergySimulator:
         fwd_solar_8h = df.get('fwd_excess_solar_8h', pd.Series(np.zeros(n))).to_numpy()
         
         # Parameters
-        min_soc = capacity * BATTERY_MIN_SOC_PERCENT
+        min_soc = capacity * BATTERY_MIN_SOC
+        max_soc = capacity * BATTERY_MAX_SOC
         # Rond-reis efficiency: bij laden gaat eff_charge * kWh in de batterij,
         # bij ontladen komt eff_discharge * soc_kWh uit de batterij.
         # sqrt(round_trip_eff) per richting is de juiste aanpak.
@@ -124,7 +126,7 @@ class EnergySimulator:
         if scenario in ("combined", "pvopt") and capacity > 0:
             arb = self._optimize_arbitrage(
                 pv, house + sim_ev_charge, prices, capacity,
-                charge_rate, discharge_rate, min_soc, eff_charge, eff_discharge,
+                charge_rate, discharge_rate, min_soc, max_soc, eff_charge, eff_discharge,
                 wear_cost_per_kwh, mode=('selfopt' if scenario == 'pvopt' else 'arbitrage'))
         if arb is not None:
             sim_battery_soc = arb['soc']
@@ -153,7 +155,7 @@ class EnergySimulator:
                 # ---------------------------------------------------------------
                 if net_demand < 0:
                     excess = abs(net_demand)
-                    room = (capacity - soc) * (1.0 / eff_charge)  # Hoeveel kWh input er nog bij kan
+                    room = (max_soc - soc) * (1.0 / eff_charge)  # Hoeveel kWh input er nog bij kan
                     c_solar = min(excess, charge_rate, room)
                     soc += c_solar * eff_charge
                     net_demand += c_solar
@@ -170,7 +172,7 @@ class EnergySimulator:
                     # Reserveer batterijruimte gelijk aan verwacht PV-overschot
                     # (tot ARBITRAGE_SOLAR_RESERVE_MAX_FRAC van de capaciteit)
                     solar_reserve = min(fwd_solar_8h[i] * eff_charge, capacity * ARBITRAGE_SOLAR_RESERVE_MAX_FRAC)
-                    max_soc_grid_target = capacity - solar_reserve
+                    max_soc_grid_target = max_soc - solar_reserve
                     room_for_grid = max(0.0, (max_soc_grid_target - soc) / eff_charge)
                     if room_for_grid > ARBITRAGE_MIN_GRID_CHARGE_KWH:  # Vermijd nutteloze microladingen
                         c_grid = min(charge_rate, room_for_grid)
@@ -246,7 +248,7 @@ class EnergySimulator:
         return SimulationResult(df=df, summary=self._calculate_summary_statistics(df, scenario), config=config_summary)
 
     def _optimize_arbitrage(self, pv, load, prices, capacity, charge_rate,
-                            discharge_rate, min_soc, eff_charge, eff_discharge,
+                            discharge_rate, min_soc, max_soc, eff_charge, eff_discharge,
                             wear_cost_per_kwh=0.0, mode='arbitrage'):
         """
         Optimale batterij-dispatch via lineair programmeren (perfecte vooruitblik).
@@ -313,7 +315,7 @@ class EnergySimulator:
         else:
             ub[CU:CU + n] = np.maximum(0.0, pv)
         lb[SOC:SOC + n] = min_soc
-        ub[SOC:SOC + n] = capacity
+        ub[SOC:SOC + n] = max_soc
         bounds = np.stack([lb, ub], axis=1)
 
         t = np.arange(n)
@@ -356,7 +358,7 @@ class EnergySimulator:
         gi, ge = clip(x[GI:GI + n]), clip(x[GE:GE + n])
         ch, di = clip(x[CH:CH + n]), clip(x[DI:DI + n])
         cu = clip(x[CU:CU + n])
-        soc = np.clip(x[SOC:SOC + n], min_soc, capacity)
+        soc = np.clip(x[SOC:SOC + n], min_soc, max_soc)
 
         # Splits puur voor weergave (financiën gebruiken gi/ge rechtstreeks).
         pv_avail_batt = np.maximum(0.0, pv - cu - load)
@@ -764,6 +766,8 @@ class EnergySimulator:
                 {'key': 'combined', 'label': 'Prijsarbitrage'},
             ],
             'assumptions': {
+                'min_soc_frac': BATTERY_MIN_SOC,
+                'max_soc_frac': BATTERY_MAX_SOC,
                 'lifetime_years': BATTERY_LIFETIME_YEARS,
                 'cycle_life': BATTERY_CYCLE_LIFE,
                 'eol_capacity': round(BATTERY_EOL_CAPACITY * 100),
