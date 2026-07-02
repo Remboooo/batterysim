@@ -208,6 +208,7 @@ function updateKPIs(cfg){
     if(DETAIL.assumptions.has_pv) cards.push(['Zelfverbruik PV', s.self_cons.toFixed(1) + '%']);
     cards.push(
         ['Grid Import', s.grid_import + ' kWh'],
+        ['Grid Export', s.grid_export + ' kWh'],
         ['Investering', '€' + s.investment],
         ['Terugverdientijd', roi],
         ['Cycli/jaar', s.cycles.toFixed(0)],
