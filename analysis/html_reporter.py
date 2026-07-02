@@ -434,6 +434,18 @@ function refreshAll(){
     updateWeek(cfg);
 }
 
+function openExplorerFromRank(optionKey, scenarioKey){
+    const hw = $('hwSel');
+    if(!hw) return;
+    hw.value = optionKey;
+    const strat = $('stratSel');
+    if(strat && scenarioKey && scenarioKey !== 'dynamic') strat.value = scenarioKey;
+    refreshAll();
+    const explorer = $('explorer');
+    if(explorer) explorer.scrollIntoView({behavior:'smooth', block:'start'});
+}
+window.openExplorerFromRank = openExplorerFromRank;
+
 function currentCfg(){ return cfgFor() || CFG['dynamic']; }
 
 // Behoud de scrollpositie: het herbouwen van grafieken/HTML verandert kort de
@@ -474,11 +486,15 @@ refreshAll();
         data_json = json.dumps(rows)
         return f"""
 <div class="section" id="ranking-section">
+    <div class="rank-body">
+    <div class="rank-intro">
     <h2>📊 ROI-ranglijst — alle hardware-opties</h2>
     <p>Elke rij is een combinatie van een hardware-optie en strategie, beoordeeld t.o.v.
-       "niets doen" (dynamisch contract, huidige PV). Klik op een kolomkop om te sorteren.
+       "niets doen" (dynamisch contract, huidige PV). Klik op een kolomkop om te sorteren,
+       of op een rij om die combinatie in de interactieve verkenner te openen.
        Standaard gesorteerd op jaarlijks rendement. Klik op een hardware-optie om de
        webshop-pagina te openen.</p>
+    </div>
     <div class="rank-scroll">
         <table class="rank-table" id="rankTable">
             <thead><tr id="rankHead"></tr></thead>
@@ -489,6 +505,7 @@ refreshAll();
        Terugverdientijd is eenvoudig (jaar 1, volle capaciteit); het resultaat over de levensduur
        verrekent de capaciteitsdaling.</p>
     <p class="roi-note">{html.escape(_battery_assumptions_summary())}</p>
+    </div>
 </div>
 
 <script>
@@ -581,8 +598,22 @@ function buildRanking(){{
             const align = (c.type === 'text') ? 'left' : 'right';
             return '<td style="text-align:' + align + '">' + rankFmt(r[c.key], c.type) + '</td>';
         }}).join('');
-        return '<tr class="' + (isBest ? 'rank-best' : '') + '">' + tds + '</tr>';
+        return '<tr class="' + (isBest ? 'rank-best ' : '') + 'rank-row"'
+            + ' data-option-key="' + esc(r.OptionKey) + '" data-scenario-key="' + esc(r.ScenarioKey) + '">'
+            + tds + '</tr>';
     }}).join('');
+}}
+
+function initRankRowClicks(){{
+    const body = document.getElementById('rankBody');
+    if(!body || body.dataset.clickInit) return;
+    body.dataset.clickInit = '1';
+    body.addEventListener('click', function(e){{
+        if(e.target.closest('a')) return;
+        const tr = e.target.closest('tr.rank-row');
+        if(!tr || !window.openExplorerFromRank) return;
+        openExplorerFromRank(tr.getAttribute('data-option-key'), tr.getAttribute('data-scenario-key'));
+    }});
 }}
 
 function sortRanking(i){{
@@ -595,6 +626,7 @@ function sortRanking(i){{
     buildRanking();
 }}
 buildRanking();
+initRankRowClicks();
 </script>
 """
 
@@ -1266,9 +1298,16 @@ voor elke sessie:
         .roi-table tr.sub td { border-bottom:1px solid #cde0d4; }
         .roi-table tr.sep td { border-top:2px solid #bcd6c5; font-weight:600; }
         .roi-note { font-size:0.82rem; color:#6b7886; margin:6px 0; }
-        #ranking-section { width:max-content; max-width:96vw; box-sizing:border-box;
+        #ranking-section { width:fit-content; max-width:96vw; overflow:hidden;
+                           box-sizing:border-box;
                            position:relative; left:50%; transform:translateX(-50%); }
-        .rank-scroll { overflow-x:auto; -webkit-overflow-scrolling:touch; max-width:100%; }
+        .rank-body { display:grid; grid-template-columns:minmax(0, max-content);
+                     width:max-content; max-width:100%; }
+        #ranking-section .rank-intro,
+        #ranking-section .roi-note { grid-column:1; width:0; min-width:100%;
+                                     box-sizing:border-box; overflow-wrap:break-word; }
+        .rank-scroll { grid-column:1; min-width:0; max-width:100%;
+                       overflow-x:auto; -webkit-overflow-scrolling:touch; }
         .rank-table { border-collapse:collapse; font-size:0.9rem; }
         .rank-table th { padding:8px 10px; background:#2c3e50; color:#fff; position:sticky; top:0;
                          white-space:nowrap; user-select:none; vertical-align:bottom; }
@@ -1278,6 +1317,7 @@ voor elke sessie:
             opacity:0.78; line-height:1.1; margin:0; padding:0; }
         .rank-table th:hover { background:#3a5067; }
         .rank-table td { padding:6px 10px; border-bottom:1px solid #eef2ee; white-space:nowrap; }
+        .rank-table tbody tr.rank-row { cursor:pointer; }
         .rank-table tbody tr:nth-child(even) { background:#f7faf8; }
         .rank-table tbody tr:hover { background:#eef5fb; }
         .rank-table tr.rank-best { background:#fff6da !important; font-weight:600; }
