@@ -18,9 +18,11 @@ from config import (
     EV_MAX_CHARGE_RATE_KW,
     FORECAST_HORIZON_HOURS,
     SOLAR_ORACLE_HORIZON_HOURS,
+    TIME_RESOLUTION_MINUTES,
     ARBITRAGE_CHEAP_QUANTILE,
     ARBITRAGE_DISCHARGE_QUANTILE,
     ARBITRAGE_EXPENSIVE_QUANTILE,
+    energy_per_step,
     has_ev_charging,
 )
 
@@ -29,7 +31,10 @@ class DataProcessor:
 
     def __init__(self):
         """Initialiseer de DataProcessor met configuratie."""
-        self.forecast_horizon = FORECAST_HORIZON_HOURS  # Voorspellingshorizon (uren)
+        steps_per_hour = 60 // TIME_RESOLUTION_MINUTES
+        self.forecast_horizon = FORECAST_HORIZON_HOURS * steps_per_hour
+        self.solar_horizon = SOLAR_ORACLE_HORIZON_HOURS * steps_per_hour
+        self.max_ev_energy_per_step = energy_per_step(EV_MAX_CHARGE_RATE_KW)
 
     def preprocess_energy_data(self, df: pd.DataFrame) -> pd.DataFrame:
         """Voorbehandel de energiedata en bereken afgeleide variabelen."""
@@ -88,7 +93,7 @@ class DataProcessor:
 
         df['flexible_ev_charging'] = 0.0
         df['immediate_ev_charging'] = 0.0
-        max_rate = EV_MAX_CHARGE_RATE_KW
+        max_rate = self.max_ev_energy_per_step
         has_plug = 'ev_plugged' in df.columns and df['ev_plugged'].sum() > 0
 
         if has_plug:
@@ -215,7 +220,7 @@ class DataProcessor:
 
         # Vooruitzicht voor zonne-overschot — gebruikt door arbitrage om
         # batterijruimte te reserveren zodat zonne-energie niet verloren gaat.
-        indexer_solar = pd.api.indexers.FixedForwardWindowIndexer(window_size=SOLAR_ORACLE_HORIZON_HOURS)
+        indexer_solar = pd.api.indexers.FixedForwardWindowIndexer(window_size=self.solar_horizon)
         df['fwd_excess_solar_8h'] = df['excess_solar'].rolling(window=indexer_solar, min_periods=1).sum()
 
         return df

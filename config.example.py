@@ -113,7 +113,11 @@ EV_CHARGING_ENERGY_FACTOR = 1000
 
 # Simulatieconfiguratie
 SIMULATION_DAYS = 365  # Aantal dagen voor simulatie
-TIME_RESOLUTION_MINUTES = 60  # Tijdresolutie in minuten
+# Tijdresolutie van de simulatie en energieprijzen: 60 = uurprijzen, 15 = kwartierprijzen.
+# Verbruiksdata wordt altijd per kwartier gecachet; bij 60 min wordt die teruggeaggregeerd.
+# Uur- en kwartierprijzen hebben elk een eigen prijscache, zodat wisselen tussen 60 en 15
+# de bestaande cache van de andere resolutie laat staan.
+TIME_RESOLUTION_MINUTES = 60  # 60 of 15
 FORECAST_HORIZON_HOURS = 24  # Voorspellingshorizon in uren (venster voor prijspercentielen)
 CACHE_ENABLED = True  # Of caching ingeschakeld moet zijn
 CACHE_DIR = "data/cache"  # Directory voor cachebestanden
@@ -125,7 +129,7 @@ ARBITRAGE_CHEAP_QUANTILE = 0.25       # Prijs in dit laagste deel van het venste
 ARBITRAGE_DISCHARGE_QUANTILE = 0.50   # Ontlaad alleen als de prijs hier bovenuit komt (anders bewaren)
 ARBITRAGE_EXPENSIVE_QUANTILE = 0.75   # Prijs in dit hoogste deel van het venster => "duur"
 ARBITRAGE_SOLAR_RESERVE_MAX_FRAC = 0.50  # Max. deel van de capaciteit dat voor verwacht PV-overschot wordt vrijgehouden
-ARBITRAGE_MIN_GRID_CHARGE_KWH = 0.05  # Minimale netlading per uur (voorkomt nutteloze microladingen)
+ARBITRAGE_MIN_GRID_CHARGE_KWH = 0.05  # Minimale netlading per uur bij 60-min resolutie (schaalt automatisch mee)
 SOLAR_ORACLE_HORIZON_HOURS = 8        # Vooruitkijk-venster (uren) voor PV-overschot-reservering
 
 # Validatie van configuratieparameters
@@ -146,6 +150,21 @@ ARBITRAGE_DISCHARGE_QUANTILE = max(0.0, min(1.0, ARBITRAGE_DISCHARGE_QUANTILE))
 ARBITRAGE_EXPENSIVE_QUANTILE = max(0.0, min(1.0, ARBITRAGE_EXPENSIVE_QUANTILE))
 ARBITRAGE_SOLAR_RESERVE_MAX_FRAC = max(0.0, min(1.0, ARBITRAGE_SOLAR_RESERVE_MAX_FRAC))
 
+if TIME_RESOLUTION_MINUTES not in (15, 60):
+    raise ValueError(
+        f"TIME_RESOLUTION_MINUTES moet 15 of 60 zijn, niet {TIME_RESOLUTION_MINUTES}"
+    )
+
+
+def time_step_hours() -> float:
+    """Duur van één simulatiestap in uren (1.0 bij uurprijzen, 0.25 bij kwartierprijzen)."""
+    return TIME_RESOLUTION_MINUTES / 60.0
+
+
+def energy_per_step(rate_kw: float) -> float:
+    """Maximale energie (kWh) per simulatiestap bij een gegeven vermogen (kW)."""
+    return rate_kw * time_step_hours()
+
 
 def sensor_enabled(entity_id: Optional[Union[str, object]]) -> bool:
     """True als een HA-entity-ID is ingevuld (niet None/leeg)."""
@@ -154,14 +173,14 @@ def sensor_enabled(entity_id: Optional[Union[str, object]]) -> bool:
     return bool(str(entity_id).strip())
 
 
-def energy_to_kwh(hourly_delta, factor: float = 1000):
-    """Zet uurlijkse energie-delta uit HA om naar kWh.
+def energy_to_kwh(interval_delta, factor: float = 1000):
+    """Zet energie-delta per interval uit HA om naar kWh.
 
-    ``hourly_delta`` komt uit de diff van een cumulatieve dagteller.
+    ``interval_delta`` komt uit de diff van een cumulatieve dagteller.
     ``factor``: 1000 als de teller in kWh staat, 1 als de teller in Wh staat.
     Werkt met floats, numpy-arrays en pandas-Series.
     """
-    return hourly_delta * float(factor) / 1000.0
+    return interval_delta * float(factor) / 1000.0
 
 
 def has_current_pv() -> bool:

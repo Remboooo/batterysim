@@ -34,9 +34,12 @@ from config import (
     dynamic_export_price,
     SOLAR_ORACLE_HORIZON_HOURS,
     ARBITRAGE_SOLAR_RESERVE_MAX_FRAC,
-    ARBITRAGE_MIN_GRID_CHARGE_KWH
+    ARBITRAGE_MIN_GRID_CHARGE_KWH,
+    energy_per_step,
+    time_step_hours,
+    TIME_RESOLUTION_MINUTES,
 )
-from data.loader import DataLoader
+from data.loader import DataLoader, price_data_assumptions
 from data.processor import DataProcessor
 
 logging.basicConfig(level=logging.INFO)
@@ -69,6 +72,12 @@ class EnergySimulator:
         """
         df = prepared_data.copy()
         n = len(df)
+
+        charge_rate_kw = charge_rate
+        discharge_rate_kw = discharge_rate
+        charge_rate = energy_per_step(charge_rate_kw)
+        discharge_rate = energy_per_step(discharge_rate_kw)
+        min_grid_charge = ARBITRAGE_MIN_GRID_CHARGE_KWH * time_step_hours()
         
         # Pre-allocate output arrays
         sim_battery_soc = np.zeros(n)
@@ -174,7 +183,7 @@ class EnergySimulator:
                     solar_reserve = min(fwd_solar_8h[i] * eff_charge, capacity * ARBITRAGE_SOLAR_RESERVE_MAX_FRAC)
                     max_soc_grid_target = max_soc - solar_reserve
                     room_for_grid = max(0.0, (max_soc_grid_target - soc) / eff_charge)
-                    if room_for_grid > ARBITRAGE_MIN_GRID_CHARGE_KWH:  # Vermijd nutteloze microladingen
+                    if room_for_grid > min_grid_charge:  # Vermijd nutteloze microladingen
                         c_grid = min(charge_rate, room_for_grid)
                         soc += c_grid * eff_charge
                         net_demand += c_grid
@@ -240,8 +249,8 @@ class EnergySimulator:
         
         config_summary = {
             'battery_capacity_kwh': capacity,
-            'battery_max_charge_kw': charge_rate,
-            'battery_max_discharge_kw': discharge_rate,
+            'battery_max_charge_kw': charge_rate_kw,
+            'battery_max_discharge_kw': discharge_rate_kw,
             'scenario': scenario
         }
         
@@ -280,6 +289,16 @@ class EnergySimulator:
         di=ontladen (AC-zijde), cu=PV-curtailment, soc=lading (kWh).
         """
         n = len(pv)
+        prices = np.asarray(prices, dtype=float)
+        if np.isnan(prices).any():
+            valid = prices[~np.isnan(prices)]
+            fill = float(np.median(valid)) if valid.size else 0.0
+            logger.warning(
+                "%d tijdstappen zonder spotprijs; LP vult aan met mediaan €%.4f/kWh.",
+                int(np.isnan(prices).sum()), fill,
+            )
+            prices = np.where(np.isnan(prices), fill, prices)
+
         allin_import = dynamic_import_price(prices)
         allin_export = dynamic_export_price(prices)
         GI, GE, CH, DI, CU, SOC = 0, n, 2 * n, 3 * n, 4 * n, 5 * n
@@ -482,12 +501,13 @@ class EnergySimulator:
 
     @staticmethod
     def _week_chunks(index: pd.DatetimeIndex) -> List[Dict]:
-        """Deel het jaar op in aaneengesloten weken (168 uur) vanaf het begin."""
+        """Deel het jaar op in aaneengesloten weken vanaf het begin."""
+        steps_per_week = 7 * 24 * 60 // TIME_RESOLUTION_MINUTES
         weeks = []
         n = len(index)
         i = 0
         while i < n:
-            j = min(i + 168, n)
+            j = min(i + steps_per_week, n)
             start, end = index[i], index[j - 1]
             weeks.append({
                 'label': f"{start.strftime('%d %b')} – {end.strftime('%d %b')}",
@@ -518,20 +538,26 @@ class EnergySimulator:
         df = dyn.df
         idx = df.index
         weeks = self._week_chunks(idx)
+        # kWh per tijdstap → gemiddeld vermogen (kW) voor de weekgrafiek
+        kw_factor = 60.0 / TIME_RESOLUTION_MINUTES
+        tlabel_fmt = '%a %d %b %H:%M' if TIME_RESOLUTION_MINUTES < 60 else '%a %d %b %Hu'
         if measured_pv:
             factors = sorted({1.0} | {float(o['pv_factor']) for o in options})
-            pv_map = {f"{f:.4f}": rl(df['pv_production'] * f, 2) for f in factors}
+            pv_map = {f"{f:.4f}": rl(df['pv_production'] * f * kw_factor, 2) for f in factors}
         else:
             wp_values = sorted({0} | {int(round(o['pv_extra_wp'])) for o in options})
             pv_map = {
-                f"wp{wp}": rl(self._synthetic_pv_profile(idx, wp) if wp > 0 else pd.Series(0.0, index=idx), 2)
+                f"wp{wp}": rl(
+                    (self._synthetic_pv_profile(idx, wp) if wp > 0 else pd.Series(0.0, index=idx)) * kw_factor,
+                    2,
+                )
                 for wp in wp_values
             }
         block = {
-            'tlabels': [t.strftime('%a %d %b %Hu') for t in idx],
+            'tlabels': [t.strftime(tlabel_fmt) for t in idx],
             'weeks': weeks,
             'default_week': self._default_week_index(weeks, idx),
-            'house': rl(df['house_consumption'], 2),
+            'house': rl(df['house_consumption'] * kw_factor, 2),
             'price': rl(df['price_kwh'] * 100, 2),
             'price_fixed_ct': round(FIXED_RATE * 100, 2),
             'pv': pv_map,
@@ -541,8 +567,8 @@ class EnergySimulator:
         if ev_enabled:
             plugged = df['ev_plugged'] if 'ev_plugged' in df.columns else pd.Series(0, index=idx)
             block['plugged'] = [int(bool(v)) for v in plugged]
-            block['ev_flex'] = rl(df['ev_charge_total'], 2)
-            block['ev_imm'] = rl(fixed.df['ev_charge_total'], 2)
+            block['ev_flex'] = rl(df['ev_charge_total'] * kw_factor, 2)
+            block['ev_imm'] = rl(fixed.df['ev_charge_total'] * kw_factor, 2)
         return block
 
     SEASONS = {'Winter': [12, 1, 2], 'Lente': [3, 4, 5], 'Zomer': [6, 7, 8], 'Herfst': [9, 10, 11]}
@@ -668,8 +694,8 @@ class EnergySimulator:
         # DETAIL.year. is_fixed/pvf vertellen de viewer welke gedeelde reeks te gebruiken.
         week = {
             'soc': rl(df['battery_soc'] * 100, 1),
-            'imp': rl(df['net_grid_import'], 2),
-            'exp': rl(df['net_grid_export'], 2),
+            'imp': rl(df['net_grid_import'] * (60.0 / TIME_RESOLUTION_MINUTES), 2),
+            'exp': rl(df['net_grid_export'] * (60.0 / TIME_RESOLUTION_MINUTES), 2),
             'is_fixed': bool(is_fixed),
             'pvf': pv_key or f"{pv_factor:.4f}",
         }
@@ -744,7 +770,8 @@ class EnergySimulator:
 
         has_pv_options = measured_pv or any(float(o.get('pv_extra_wp', 0) or 0) > 0 for o in options)
         period_start = period_end = None
-        period_hours = 0
+        period_steps = 0
+        period_hours = 0.0
         if not prepared_data.empty:
             idx = prepared_data.index
             t0 = pd.Timestamp(idx[0])
@@ -754,7 +781,9 @@ class EnergySimulator:
                 t1 = t1.tz_convert('Europe/Amsterdam')
             period_start = t0.strftime('%d-%m-%Y %H:%M')
             period_end = t1.strftime('%d-%m-%Y %H:%M')
-            period_hours = len(idx)
+            period_steps = len(idx)
+            period_hours = period_steps * TIME_RESOLUTION_MINUTES / 60.0
+        price_meta = price_data_assumptions(prepared_data.index if not prepared_data.empty else None)
         return {
             'labels': labels,
             'configs': configs,
@@ -782,9 +811,11 @@ class EnergySimulator:
                 'has_pv': has_pv_options,
                 'period_start': period_start,
                 'period_end': period_end,
+                'period_steps': period_steps,
                 'period_hours': period_hours,
                 'spot_price_source': 'api.energy-charts.info',
                 'spot_price_label': 'NL day-ahead spotprijs',
+                **price_meta,
             },
         }
 
@@ -802,6 +833,8 @@ class EnergySimulator:
             if opt is None:
                 continue
             s = cfg['summary']
+            hw = round(opt.get('hardware_investment', s['investment']))
+            extra = round(opt.get('extra_costs', 0))
             rows.append({
                 'OptionKey': opt_key,
                 'ScenarioKey': scenario,
@@ -811,8 +844,11 @@ class EnergySimulator:
                 'Storage_kWh': opt['storage_kwh'],
                 'Power_kW': opt['power_kw'],
                 'PV_extra_Wp': opt['pv_extra_wp'],
-                'Investment': s['investment'],
+                'Investment': hw + extra,
+                'Hardware_Investment': hw,
+                'Extra_Costs': extra,
                 'Savings_vs_Dynamic': s['sav_dyn'],
+                'Lifetime_Savings': round(s['lifetime_net'] + s['investment']),
                 'Savings_vs_Fixed': s['sav_fixed'],
                 'ROI_Years': s['roi'] if s['roi'] is not None else 999,
                 'Self_Consumption': s['self_cons'],

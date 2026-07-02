@@ -500,18 +500,21 @@ const STRAT_COLOR = {{
     'Geen batterij':'#969696'
 }};
 const RANK_COLS = [
-    {{key:'Option',             label:'Hardware-optie',         type:'text',  dir:'asc'}},
-    {{key:'Strategy',           label:'Strategie',              type:'strat', dir:'asc'}},
-    {{key:'Investment',         label:'Investering',            type:'eur',   dir:'asc'}},
-    {{key:'Savings_vs_Dynamic', label:'Besparing/jaar',         type:'eur',   dir:'desc'}},
-    {{key:'ROI_Years',          label:'Terugverdientijd',       type:'years', dir:'asc'}},
-    {{key:'Cycles_Year',        label:'Cycli/jaar',             type:'int',   dir:'asc'}},
-    {{key:'Eff_Life_Years',     label:'Levensduur',             type:'years', dir:'desc'}},
-    {{key:'Self_Consumption',   label:'Zelfverbruik PV',        type:'pct',   dir:'desc'}},
-    {{key:'Lifetime_Net',       label:'Resultaat o/levensduur', type:'eur',   dir:'desc'}},
-    {{key:'Annual_Return_Pct',  label:'Rendement/jaar',         type:'ret',   dir:'desc'}},
+    {{key:'Option',              label:'Hardware-optie',  type:'text',  dir:'asc'}},
+    {{key:'Strategy',            label:'Strategie',       type:'strat', dir:'asc'}},
+    {{key:'Investment',          label:'Investering',     type:'eur',   dir:'asc'}},
+    {{key:'Hardware_Investment', label:'= Hardwarekosten', type:'eur',   dir:'asc'}},
+    {{key:'Extra_Costs',         label:'+ Extra kosten',  type:'eur',   dir:'asc'}},
+    {{key:'Savings_vs_Dynamic',  label:'Besparing',       sub:'per jaar', type:'eur', dir:'desc'}},
+    {{key:'Lifetime_Savings',    label:'Besparing',       sub:'levensduur', type:'eur', dir:'desc'}},
+    {{key:'ROI_Years',           label:'Terugverdientijd',type:'years', dir:'asc'}},
+    {{key:'Cycles_Year',         label:'Cycli/jaar',      type:'int',   dir:'asc'}},
+    {{key:'Eff_Life_Years',      label:'Levensduur',      type:'years', dir:'desc'}},
+    {{key:'Self_Consumption',     label:'Zelfverbruik PV', type:'pct',   dir:'desc'}},
+    {{key:'Lifetime_Net',        label:'Resultaat',       sub:'levensduur', type:'eur', dir:'desc'}},
+    {{key:'Annual_Return_Pct',   label:'Rendement',       sub:'per jaar', type:'ret', dir:'desc'}},
 ];
-let rankSort = {{ col: 9, dir: 'desc' }};   // standaard: Rendement/jaar aflopend
+let rankSort = {{ col: 12, dir: 'desc' }};   // standaard: Rendement/jaar aflopend
 const bestMetric = Math.max.apply(null, RANKING.map(r => r.Annual_Return_Pct));
 
 function rankFmt(v, type){{
@@ -519,7 +522,7 @@ function rankFmt(v, type){{
     if(type === 'years') return (v >= 900) ? 'n.v.t.' : v.toFixed(1).replace('.', ',') + ' jr';
     if(type === 'int')   return Math.round(v).toString();
     if(type === 'pct')   return v.toFixed(1).replace('.', ',') + '%';
-    if(type === 'ret')   return (v <= -900) ? 'n.v.t.' : v.toFixed(1).replace('.', ',') + '%/jr';
+    if(type === 'ret')   return (v <= -900) ? 'n.v.t.' : v.toFixed(1).replace('.', ',') + '%';
     return v;
 }}
 
@@ -538,13 +541,21 @@ function optionLinks(r){{
     ).join(' + ');
 }}
 
+function rankThLabel(c, arrow){{
+    if(c.sub) return '<span class="rank-th-main">' + c.label + arrow + '</span>'
+        + '<span class="rank-th-sub">' + c.sub + '</span>';
+    return c.label + arrow;
+}}
+
 function buildRanking(){{
     const head = document.getElementById('rankHead');
     head.innerHTML = RANK_COLS.map((c, i) => {{
         const arrow = (i === rankSort.col) ? (rankSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
         const align = (c.type === 'text' || c.type === 'strat') ? 'left' : 'right';
-        return '<th style="text-align:' + align + ';cursor:pointer;" onclick="sortRanking(' + i + ')">'
-             + c.label + arrow + '</th>';
+        const cls = c.sub ? 'rank-th-has-sub' : '';
+        const classAttr = cls ? ' class="' + cls + '"' : '';
+        return '<th' + classAttr + ' style="text-align:' + align + ';cursor:pointer;" onclick="sortRanking(' + i + ')">'
+             + rankThLabel(c, arrow) + '</th>';
     }}).join('');
 
     const col = RANK_COLS[rankSort.col];
@@ -608,11 +619,23 @@ buildRanking();
 
         period_line = "periode uit opgehaalde energiedata"
         if period_start and period_end:
-            hours_note = f", {period_hours:,} uur".replace(',', '.') if period_hours else ""
+            hours_note = ""
+            if period_hours:
+                hours_note = f", {period_hours:,.0f} uur".replace(',', '.')
             period_line = f"{period_start} – {period_end}{hours_note}"
 
+        price_res_label = assumptions.get('price_resolution_label', '')
+        price_res_line = price_res_label or f"{TIME_RESOLUTION_MINUTES} min (config)"
+        pre_warning = assumptions.get('pre_quarter_hour_warning')
+        price_note = ""
+        if pre_warning:
+            price_note = (
+                f"\nlet op         = uurprijzen vóór 01-10-2025 ({pre_warning['from']} t/m "
+                f"{pre_warning['until']}) worden per kwartier herhaald"
+            )
+
         simulation_formula = f"""tijdstap        = {TIME_RESOLUTION_MINUTES} minuten
-                              # TIME_RESOLUTION_MINUTES → uurlijkse energiebalans
+prijsresolutie  = {price_res_line}{price_note}
 
 simulatieperiode = {period_line}
 saldering        = {saldering}     # ENABLE_SALDERING
@@ -622,8 +645,9 @@ saldering        = {saldering}     # ENABLE_SALDERING
                               # HARDWARE_CSV — kandidaatcombinaties en aanschafprijzen
 
 per optie:
-  investering = som van de gekozen CSV-regels
-  prijsbasis  = {vat_basis}
+  investering = som hardware (ex of incl BTW) + som extra kosten (altijd incl. BTW)
+  extra kosten = installatie-aanpassing; BTW niet terugvorderbaar, altijd volledig mee
+  prijsbasis hardware = {vat_basis}
                 # INVESTMENT_VAT_RECLAIMABLE; zonnepanelen: BTW 0% (incl = ex)
   capaciteit  = opslag uit CSV (kWh) — per gekozen hardware-optie
   vermogen    = omvormervermogen uit CSV (kW) — max laden én ontladen"""
@@ -1067,29 +1091,57 @@ voor elke sessie:
     # -------------------------------------------------------------------------
 
     @staticmethod
+    def _build_price_resolution_warning(detail: Optional[Dict]) -> str:
+        """Waarschuwing als kwartiermodus data vóór 1 oktober 2025 bevat."""
+        assumptions = (detail or {}).get('assumptions', {})
+        warning = assumptions.get('pre_quarter_hour_warning')
+        if not warning:
+            return ""
+
+        since = assumptions.get('quarter_hour_prices_since', '01-10-2025')
+        return f"""
+    <div class="price-warning">
+        <strong>Let op — beperkte prijsgranulariteit in deel van de simulatieperiode</strong>
+        <p>De simulatie gebruikt <strong>kwartierprijzen</strong>, maar voor de periode
+           <strong>{html.escape(warning['from'])}</strong> t/m
+           <strong>{html.escape(warning['until'])}</strong> zijn alleen
+           <strong>uurprijzen</strong> beschikbaar (day-ahead kwartierproducten bestaan pas
+           sinds leveringsdag <strong>{html.escape(since)}</strong>).
+           Voor die oudere data wordt het uurprijsniveau per kwartier herhaald.</p>
+    </div>"""
+
+    @staticmethod
     def _build_report_meta(detail: Optional[Dict]) -> str:
         """Kopregel met bronnen en simulatieperiode."""
         generated = datetime.now().strftime('%Y-%m-%d %H:%M')
         spot_url = 'https://api.energy-charts.info/'
         assumptions = (detail or {}).get('assumptions', {})
         spot_label = assumptions.get('spot_price_label', 'NL day-ahead spotprijs')
+        price_res_label = assumptions.get('price_resolution_label')
         period_start = assumptions.get('period_start')
         period_end = assumptions.get('period_end')
         period_hours = assumptions.get('period_hours')
 
         period_html = ""
         if period_start and period_end:
-            hours_note = f" ({period_hours:,} uur)".replace(',', '.') if period_hours else ""
+            hours_note = ""
+            if period_hours:
+                hours_note = f" ({period_hours:,.0f} uur)".replace(',', '.')
             period_html = (
                 f"Periode: <strong>{html.escape(period_start)}</strong> – "
                 f"<strong>{html.escape(period_end)}</strong>{hours_note}"
             )
+
+        price_res_html = ""
+        if price_res_label:
+            price_res_html = f"Prijzen: <strong>{html.escape(price_res_label)}</strong>"
 
         parts = [
             f"Gegenereerd op {generated}",
             "Energiedata: Home Assistant",
             f'Spotprijzen: <a href="{spot_url}" target="_blank" rel="noopener">'
             f'energy-charts.info</a> ({html.escape(spot_label)})',
+            price_res_html,
             period_html,
         ]
         return ' &nbsp;|&nbsp; '.join(p for p in parts if p)
@@ -1145,6 +1197,7 @@ voor elke sessie:
         ranking_section = self._build_ranking_section(ranking_df)
         explanation_section = self._build_explanation_section(baseline_pv, detail)
         report_meta = self._build_report_meta(detail)
+        price_warning = self._build_price_resolution_warning(detail)
 
         explorer_section = data_script = explorer_js = ""
         if detail is not None and detail.get('configs'):
@@ -1180,6 +1233,9 @@ voor elke sessie:
         .explainer-block > h3 { margin-top:0; color:#2c3e50; }
         .recommendation { background:#e8f5e9; padding:20px; border-left:5px solid #4caf50;
                           margin:20px 0; border-radius:4px; }
+        .price-warning { background:#fff8e1; padding:14px 18px; border-left:5px solid #ff9800;
+                         margin:16px 0; border-radius:4px; font-size:0.92rem; }
+        .price-warning p { margin:8px 0 0; }
         .insight { background:#e3f2fd; padding:14px 18px; border-radius:4px;
                    border-left:4px solid #2196f3; margin:12px 0; }
         .controls { display:flex; gap:20px; flex-wrap:wrap; align-items:flex-end;
@@ -1210,12 +1266,16 @@ voor elke sessie:
         .roi-table tr.sub td { border-bottom:1px solid #cde0d4; }
         .roi-table tr.sep td { border-top:2px solid #bcd6c5; font-weight:600; }
         .roi-note { font-size:0.82rem; color:#6b7886; margin:6px 0; }
-        #ranking-section { box-sizing:border-box; width:96vw; max-width:96vw;
+        #ranking-section { width:max-content; max-width:96vw; box-sizing:border-box;
                            position:relative; left:50%; transform:translateX(-50%); }
-        .rank-scroll { overflow-x:auto; -webkit-overflow-scrolling:touch; }
-        .rank-table { width:100%; min-width:760px; border-collapse:collapse; font-size:0.9rem; }
+        .rank-scroll { overflow-x:auto; -webkit-overflow-scrolling:touch; max-width:100%; }
+        .rank-table { border-collapse:collapse; font-size:0.9rem; }
         .rank-table th { padding:8px 10px; background:#2c3e50; color:#fff; position:sticky; top:0;
-                         white-space:nowrap; user-select:none; }
+                         white-space:nowrap; user-select:none; vertical-align:bottom; }
+        .rank-table th.rank-th-has-sub { white-space:normal !important; line-height:1; padding-bottom:6px; }
+        .rank-table .rank-th-main { display:block; font-weight:600; line-height:1.1; }
+        .rank-table .rank-th-sub { display:block; font-size:0.68rem; font-weight:300; font-style:italic;
+            opacity:0.78; line-height:1.1; margin:0; padding:0; }
         .rank-table th:hover { background:#3a5067; }
         .rank-table td { padding:6px 10px; border-bottom:1px solid #eef2ee; white-space:nowrap; }
         .rank-table tbody tr:nth-child(even) { background:#f7faf8; }
@@ -1258,6 +1318,8 @@ voor elke sessie:
 <body>
     <h1>Thuisbatterij Simulatie &amp; Investeringsadvies</h1>
     <p class="report-meta">{report_meta}</p>
+
+    {price_warning}
 
     {recommendation}
     {ranking_section}

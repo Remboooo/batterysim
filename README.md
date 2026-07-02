@@ -158,6 +158,7 @@ Each row is one purchasable package. The simulator builds combinations automatic
 | `PV extra Wp` | Extra PV on top of `PV_CURRENT_WP` in config. `0` for battery-only. |
 | `Prijs ex BTW` | Purchase price excl. VAT (€). |
 | `Prijs incl BTW` | Purchase price incl. VAT (€). For solar (0% VAT) set equal to ex-BTW. |
+| `Extra kosten` | Electrical installation work (€, always incl. VAT; always added to investment). |
 | `Wat` | Description shown in the report. |
 | `Link` | Product URL (optional — leave empty for no link). |
 
@@ -172,7 +173,8 @@ Each row is one purchasable package. The simulator builds combinations automatic
 | Header only (no rows) | Report still runs with fixed/dynamic baselines; ranking table is empty. |
 
 Which price drives ROI is set by `INVESTMENT_VAT_RECLAIMABLE` in `config.py`:
-`True` → `Prijs ex BTW`; `False` → `Prijs incl BTW`.
+`True` → `Prijs ex BTW`; `False` → `Prijs incl BTW`. `Extra kosten` is always added
+in full (incl. VAT, not reclaimable).
 
 Numbers may use Dutch decimals (`3,6`).
 

@@ -1,7 +1,7 @@
-Vermogen kW,Opslag kWh,PV extra Wp,Prijs ex BTW,Prijs incl BTW,Wat,Link
-"3,6","5,12",0,1250,"1512,50","Solis 3,6kW + Dyness DL5.0C 5,12kWh",https://thuisaccuwebshop.nl/product/solis-36-kw-hybride-omvormer-dyness-dl5-0c-512-kwh-thuisbatterij/
-6,"10,24",0,1950,"2359,50","Solis 6kW + 2 x Dyness DL5.0C 5,12kWh",https://thuisaccuwebshop.nl/product/solis-6-kw-hybride-omvormer-2-x-dyness-dl5-0c-512-kwh-thuisbatterij/
-"3,6","10,24",0,1950,"2359,50","Solis 6kW gelimiteerd op 3,6kW + 2 x Dyness DL5.0C 5,12kWh",https://thuisaccuwebshop.nl/product/solis-6-kw-hybride-omvormer-2-x-dyness-dl5-0c-512-kwh-thuisbatterij/
-6,"12,85",0,2700,3267,Solis 6kW + Soluna 16kWh thuisbatterij,https://thuisaccuwebshop.nl/product/solis-6-kw-hybride-omvormer-soluna-16-kwh-thuisbatterij/
-"3,6","12,85",0,2700,3267,"Solis 6kW gelimiteerd op 3,6kW+ Soluna 16kWh",https://thuisaccuwebshop.nl/product/solis-6-kw-hybride-omvormer-soluna-16-kwh-thuisbatterij/
-0,0,1000,672,672,2x JA Solar 500Wp + APS EZ1,https://www.simply-solar.nl/products/plug-play-set-2-zonnepanelen
+Vermogen kW,Opslag kWh,PV extra Wp,Prijs ex BTW,Prijs incl BTW,Extra kosten,Wat,Link
+"3,6","5,12",0,1250,"1512,50",350,"Solis 3,6kW + Dyness DL5.0C 5,12kWh",https://thuisaccuwebshop.nl/product/solis-36-kw-hybride-omvormer-dyness-dl5-0c-512-kwh-thuisbatterij/
+"3,6","10,24",0,1950,"2359,50",350,"Solis 6kW gelimiteerd op 3,6kW + 2 x Dyness DL5.0C 5,12kWh",https://thuisaccuwebshop.nl/product/solis-6-kw-hybride-omvormer-2-x-dyness-dl5-0c-512-kwh-thuisbatterij/
+"3,6","12,85",0,2700,3267,350,"Solis 6kW gelimiteerd op 3,6kW+ Soluna 16kWh",https://thuisaccuwebshop.nl/product/solis-6-kw-hybride-omvormer-soluna-16-kwh-thuisbatterij/
+0,0,1000,672,672,0,2x JA Solar 500Wp + APS EZ1,https://www.simply-solar.nl/products/plug-play-set-2-zonnepanelen
+"0,8","5,12",0,"1073,55",1299,0,Marstek Venus E 3.0 plug-in (800W),https://www.marstek.nl/product/marstek-venus-e-3-0-plug-charge-thuisbatterij-5-12-kwh-incl-p1-meter/
+"2,5","5,12",0,"1073,55",1299,350,Marstek Venus E 3.0 eigen groep (2500W),https://www.marstek.nl/product/marstek-venus-e-3-0-plug-charge-thuisbatterij-5-12-kwh-incl-p1-meter/

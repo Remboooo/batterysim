@@ -29,6 +29,7 @@ class HardwareItem:
     pv_extra_wp: float
     price_ex_vat: float
     price_incl_vat: float
+    extra_costs: float  # installatie-aanpassing, altijd incl. BTW (niet terugvorderbaar)
     description: str
     link: str = ""
 
@@ -58,6 +59,7 @@ _COLUMN_ALIASES = {
     'pv extra wp': 'pv_extra_wp',
     'prijs ex btw': 'price_ex_vat',
     'prijs incl btw': 'price_incl_vat',
+    'extra kosten': 'extra_costs',
     'wat': 'description',
     'link': 'link',
 }
@@ -91,6 +93,7 @@ def parse_hardware_csv(csv_path: str) -> List[HardwareItem]:
                 pv_extra_wp=_num(vals.get('pv_extra_wp', 0)),
                 price_ex_vat=price_ex,
                 price_incl_vat=price_incl,
+                extra_costs=_num(vals.get('extra_costs', 0)),
                 description=str(vals.get('description', '')).strip(),
                 link=str(vals.get('link', '')).strip(),
             ))
@@ -112,9 +115,9 @@ def build_hardware_options(csv_path: str, pv_current_wp: float,
     Returns:
         Lijst met option-dicts, elk:
           key, label, power_kw, storage_kwh, pv_extra_wp, pv_factor,
-          price_ex_vat, price_incl_vat, investment (de prijs op de gekozen basis),
-          battery_investment (batterij/omvormer-deel op dezelfde basis, gebruikt voor
-          de slijtagekosten), has_battery, items (beschrijvingen)
+          price_ex_vat, price_incl_vat, extra_costs, investment (hardware op BTW-basis
+          + extra kosten incl. BTW), battery_investment (batterij/omvormer-deel op dezelfde
+          BTW-basis als hardware, gebruikt voor de slijtagekosten; zonder extra kosten),
     """
     items = parse_hardware_csv(csv_path)
 
@@ -134,9 +137,12 @@ def build_hardware_options(csv_path: str, pv_current_wp: float,
         pv_extra = sum(it.pv_extra_wp for it in chosen)
         price_ex = sum(it.price_ex_vat for it in chosen)
         price_incl = sum(it.price_incl_vat for it in chosen)
-        investment = sum(price_of(it) for it in chosen)
+        extra_costs = sum(it.extra_costs for it in chosen)
+        hardware_investment = sum(price_of(it) for it in chosen)
+        # Extra kosten (installatie) zijn altijd incl. BTW en niet terugvorderbaar.
+        investment = hardware_investment + extra_costs
         # Alleen de batterij-/omvormerpakketten dragen bij aan de slijtagekosten;
-        # losse PV-panelen degraderen niet door batterijcycli.
+        # losse PV-panelen en installatiekosten degraderen niet door batterijcycli.
         battery_price = sum(price_of(it) for it in chosen if it.has_battery)
         label = " + ".join(it.description for it in chosen)
         if pv_current_wp and pv_current_wp > 0:
@@ -153,6 +159,8 @@ def build_hardware_options(csv_path: str, pv_current_wp: float,
             'pv_key': pv_key,
             'price_ex_vat': round(price_ex, 2),
             'price_incl_vat': round(price_incl, 2),
+            'extra_costs': round(extra_costs, 2),
+            'hardware_investment': round(hardware_investment, 2),
             'investment': round(investment, 2),
             'battery_investment': round(battery_price, 2),
             'has_battery': storage > 0 or power > 0,
