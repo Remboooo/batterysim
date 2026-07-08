@@ -27,6 +27,8 @@ from config import (
     PV_CURRENT_WP,
     HARDWARE_CSV,
     INVESTMENT_VAT_RECLAIMABLE,
+    HA_DATA_SOURCE,
+    TIME_RESOLUTION_MINUTES,
     has_current_pv,
     has_ev_charging,
 )
@@ -103,14 +105,39 @@ def print_config():
     print("  Salderingsregeling: UIT")
 
     print("\nData:")
+    _source_label = (
+        "long-term statistics (uur)"
+        if HA_DATA_SOURCE == "statistics"
+        else "recorder history"
+    )
+    _resolution_label = (
+        f"{TIME_RESOLUTION_MINUTES} min"
+        if TIME_RESOLUTION_MINUTES == 15
+        else "60 min (uur)"
+    )
+    print(f"  HA-databron: {_source_label}")
+    print(f"  Tijdresolutie: {_resolution_label}")
     print(f"  PV: {'gemeten (' + str(int(PV_CURRENT_WP or 0)) + ' Wp)' if has_current_pv() else 'geen / hypothetisch uit CSV'}")
     print(f"  EV: {'ingeschakeld' if has_ev_charging() else 'uitgeschakeld'}")
     print(f"  Simulatieperiode: {SIMULATION_DAYS} dagen")
     print("=" * 50 + "\n")
 
 
+def validate_runtime_config() -> None:
+    """Extra controle vóór de simulatie (config.py valideert al bij import)."""
+    if HA_DATA_SOURCE == "statistics" and TIME_RESOLUTION_MINUTES != 60:
+        print(
+            "Fout: HA_DATA_SOURCE='statistics' vereist TIME_RESOLUTION_MINUTES=60.\n"
+            "Long-term statistics zijn alleen op uurbasis beschikbaar voor periodes van ~1 jaar.\n"
+            "Zet TIME_RESOLUTION_MINUTES op 60, of gebruik HA_DATA_SOURCE='history' "
+            "voor kwartiersimulatie."
+        )
+        sys.exit(1)
+
+
 def main():
     args = parse_arguments()
+    validate_runtime_config()
     print_config()
 
     try:

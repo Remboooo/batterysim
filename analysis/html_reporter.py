@@ -1149,6 +1149,7 @@ voor elke sessie:
         spot_url = 'https://api.energy-charts.info/'
         assumptions = (detail or {}).get('assumptions', {})
         spot_label = assumptions.get('spot_price_label', 'NL day-ahead spotprijs')
+        ha_source_label = assumptions.get('ha_data_source_label', 'recorder history')
         price_res_label = assumptions.get('price_resolution_label')
         period_start = assumptions.get('period_start')
         period_end = assumptions.get('period_end')
@@ -1170,7 +1171,7 @@ voor elke sessie:
 
         parts = [
             f"Gegenereerd op {generated}",
-            "Energiedata: Home Assistant",
+            f"Energiedata: Home Assistant (<strong>{html.escape(ha_source_label)}</strong>)",
             f'Spotprijzen: <a href="{spot_url}" target="_blank" rel="noopener">'
             f'energy-charts.info</a> ({html.escape(spot_label)})',
             price_res_html,

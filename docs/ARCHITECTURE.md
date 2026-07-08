@@ -10,20 +10,28 @@ before making non-trivial changes.
 
 ```
 Home Assistant  ─┐
-(history API)    ├─► data/loader.py ─► data/processor.py ─► simulation/simulator.py ─► analysis/*  ─► simulatie_rapport_<timestamp>.html
+(history API     │   data/ha_statistics.py (WebSocket, LTS)
+ or LTS)         ├─► data/loader.py ─► data/processor.py ─► simulation/simulator.py ─► analysis/*  ─► simulatie_rapport_<timestamp>.html
 energy-charts.info ┘   (fetch+cache)     (clean + oracles)     (battery + €)            (charts+HTML)
 ```
 
 1. **`main.py`** parses CLI args, updates a few globals, and calls
    `EnergySimulator`.
 2. **`data/loader.py`** (`DataLoader`)
-   - Pulls per-sensor history from the HA REST API in 10-day chunks, converts
-     cumulative daily counters into hourly deltas (resetting at the daily
-     rollover), and resamples to 1-hour resolution. **All energy sensors must be
-     cumulative daily counters** (kWh/Wh that reset at midnight) — incl. PV.
-     Set `*_ENERGY_FACTOR` per sensor (`kWh = uur_delta × FACTOR / 1000`: 1000 for
-     kWh counters, 1 for Wh). Do *not* use an instantaneous
-     power sensor (e.g. `solaredge_current_power`, W); diffing it yields garbage.
+   - **History mode** (`HA_DATA_SOURCE = "history"`, default): pulls per-sensor
+     history from the HA REST API in 10-day chunks, diffs cumulative daily
+     counters, and resamples to 15-minute buckets. Supports `TIME_RESOLUTION_MINUTES`
+     of 15 or 60 (hourly aggregates 15-min data). Validates that recorder
+     coverage matches the requested window; exits with advice to switch to
+     statistics if history is truncated.
+   - **Statistics mode** (`HA_DATA_SOURCE = "statistics"`): pulls hourly `change`
+     values via WebSocket (`data/ha_statistics.py` →
+     `recorder/statistics_during_period`). Requires `TIME_RESOLUTION_MINUTES = 60`.
+     EV plug-status is unavailable — processor falls back to 18:00–07:00.
+   - **All energy sensors must be cumulative daily counters** (kWh/Wh that reset
+     at midnight) — incl. PV. Set `*_ENERGY_FACTOR` per sensor
+     (`kWh = delta × FACTOR / 1000`: 1000 for kWh counters, 1 for Wh). Do *not*
+     use an instantaneous power sensor (W); diffing it yields garbage.
    - Pulls NL day-ahead spot prices from `api.energy-charts.info` (€/kWh).
    - **Incremental caching** (`_load_incremental`): coverage is derived from the
      date range encoded in each cache filename (`<type>_<start>_<end>.pkl`,

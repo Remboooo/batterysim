@@ -111,6 +111,15 @@ GRID_EXPORT_ENERGY_FACTOR = 1000
 PV_PRODUCTION_ENERGY_FACTOR = 1
 EV_CHARGING_ENERGY_FACTOR = 1000
 
+# Home Assistant databron
+#   "history"    = recorder via REST (standaard; ondersteunt 15- en 60-min simulatie)
+#   "statistics" = long-term statistics via WebSocket (alleen 60-min simulatie)
+HA_DATA_SOURCE = "history"  # "history" | "statistics"
+# Max. gat aan het begin van de gevraagde periode bij history-modus (dagen).
+HISTORY_COVERAGE_TOLERANCE_DAYS = 2
+# Minimaal deel van tijdstappen met echte meetdata bij history-modus (0–1).
+HISTORY_COVERAGE_MIN_FRACTION = 0.90
+
 # Simulatieconfiguratie
 SIMULATION_DAYS = 365  # Aantal dagen voor simulatie
 # Tijdresolutie van de simulatie en energieprijzen: 60 = uurprijzen, 15 = kwartierprijzen.
@@ -154,6 +163,21 @@ if TIME_RESOLUTION_MINUTES not in (15, 60):
     raise ValueError(
         f"TIME_RESOLUTION_MINUTES moet 15 of 60 zijn, niet {TIME_RESOLUTION_MINUTES}"
     )
+
+if HA_DATA_SOURCE not in ("history", "statistics"):
+    raise ValueError(
+        f"HA_DATA_SOURCE moet 'history' of 'statistics' zijn, niet {HA_DATA_SOURCE!r}"
+    )
+
+if HA_DATA_SOURCE == "statistics" and TIME_RESOLUTION_MINUTES != 60:
+    raise ValueError(
+        "HA_DATA_SOURCE='statistics' vereist TIME_RESOLUTION_MINUTES=60. "
+        "Long-term statistics zijn alleen op uurbasis beschikbaar voor periodes van ~1 jaar. "
+        "Zet TIME_RESOLUTION_MINUTES op 60, of gebruik HA_DATA_SOURCE='history' voor kwartiersimulatie."
+    )
+
+HISTORY_COVERAGE_TOLERANCE_DAYS = max(0, int(HISTORY_COVERAGE_TOLERANCE_DAYS))
+HISTORY_COVERAGE_MIN_FRACTION = max(0.0, min(1.0, float(HISTORY_COVERAGE_MIN_FRACTION)))
 
 
 def time_step_hours() -> float:

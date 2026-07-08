@@ -53,6 +53,35 @@ Per sensor, set `*_ENERGY_FACTOR` in `config.py` so hourly deltas become kWh:
 
 Set optional sensors to `None` or `""` in [`config.py`](config.py) to skip them.
 
+### Data source: recorder history vs. long-term statistics
+
+By default the simulator reads **recorder history** via the REST API (`HA_DATA_SOURCE = "history"`).
+This supports both 15-minute and hourly simulation (`TIME_RESOLUTION_MINUTES = 15` or `60`).
+
+If your Home Assistant recorder keeps only short history (e.g. 10 days), use **long-term statistics** instead:
+
+```python
+HA_DATA_SOURCE = "statistics"
+TIME_RESOLUTION_MINUTES = 60   # required with statistics
+```
+
+| Setting | `history` (default) | `statistics` |
+|---------|---------------------|----------------|
+| API | REST `/api/history/period` | WebSocket `recorder/statistics_during_period` |
+| Retention | Recorder purge period | Permanent (years) |
+| Simulation resolution | 15 or 60 min | **60 min only** |
+| EV plug-status | Full state history | Not available → fallback 18:00–07:00 schedule |
+
+**Requirements for statistics mode:** sensors must have long-term statistics in Home Assistant
+(check *Developer tools → Statistics*). The same cumulative daily counters (`*_today`) work —
+HA stores hourly `change` per period.
+
+If `HA_DATA_SOURCE = "history"` but the recorder does not cover the requested period, the tool
+exits with an error and suggests switching to `statistics` or reducing `--days`.
+
+**Workaround without statistics:** temporarily increase recorder retention in HA, run once to
+fill the cache, then use `--cache-only` on later runs.
+
 ---
 
 ## What you need
@@ -60,8 +89,8 @@ Set optional sensors to `None` or `""` in [`config.py`](config.py) to skip them.
 | Requirement | Notes |
 |-------------|-------|
 | Python 3.10+ | Tested on Windows; should work on macOS/Linux too. |
-| Home Assistant | With at least ~1 year of history on the required sensors. |
-| Internet | First run fetches HA history + NL day-ahead prices from [energy-charts.info](https://api.energy-charts.info). |
+| Home Assistant | ~1 year of data on required sensors — via recorder history **or** long-term statistics (see above). |
+| Internet | First run fetches HA data + NL day-ahead prices from [energy-charts.info](https://api.energy-charts.info). |
 
 You do **not** need a battery installed yet — this tool helps you decide whether
 to buy one.

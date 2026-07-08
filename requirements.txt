@@ -12,3 +12,4 @@ scipy>=1.11
 matplotlib>=3.8
 seaborn>=0.13
 requests>=2.31
+websocket-client>=1.8

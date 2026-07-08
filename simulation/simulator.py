@@ -38,6 +38,7 @@ from config import (
     energy_per_step,
     time_step_hours,
     TIME_RESOLUTION_MINUTES,
+    HA_DATA_SOURCE,
 )
 from data.loader import DataLoader, price_data_assumptions
 from data.processor import DataProcessor
@@ -784,6 +785,15 @@ class EnergySimulator:
             period_steps = len(idx)
             period_hours = period_steps * TIME_RESOLUTION_MINUTES / 60.0
         price_meta = price_data_assumptions(prepared_data.index if not prepared_data.empty else None)
+        supplement = getattr(self.data_loader, 'lts_recorder_supplement_hours', {}) or {}
+        total_supplement = sum(supplement.values())
+        if HA_DATA_SOURCE == 'statistics':
+            if total_supplement > 0:
+                ha_source_label = 'long-term statistics + recorder-aanvulling'
+            else:
+                ha_source_label = 'long-term statistics'
+        else:
+            ha_source_label = 'recorder history'
         return {
             'labels': labels,
             'configs': configs,
@@ -815,6 +825,9 @@ class EnergySimulator:
                 'period_hours': period_hours,
                 'spot_price_source': 'api.energy-charts.info',
                 'spot_price_label': 'NL day-ahead spotprijs',
+                'ha_data_source': HA_DATA_SOURCE,
+                'ha_data_source_label': ha_source_label,
+                'ha_lts_recorder_supplement_hours': supplement,
                 **price_meta,
             },
         }

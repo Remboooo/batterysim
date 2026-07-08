@@ -32,13 +32,18 @@ from config import (
     CACHE_ENABLED,
     CACHE_DIR,
     TIME_RESOLUTION_MINUTES,
+    HA_DATA_SOURCE,
+    HISTORY_COVERAGE_TOLERANCE_DAYS,
+    HISTORY_COVERAGE_MIN_FRACTION,
     sensor_enabled,
     energy_to_kwh,
 )
 from authconfig import HA_URL, HA_TOKEN
+from data.ha_statistics import fetch_statistics_change_series, HAStatisticsError
 
 # Verbruik wordt altijd per kwartier opgeslagen; prijzen per gekozen resolutie.
 CONSUMPTION_CACHE_TYPE = 'consumption_15m'
+CONSUMPTION_CACHE_1H_LTS = 'consumption_1h_lts_hybrid'
 PRICES_CACHE_1H = 'prices_1h'
 PRICES_CACHE_15M = 'prices_15m'
 LEGACY_ENERGY_CACHE_TYPE = 'energy_data'  # oude gecombineerde uur-cache
@@ -93,6 +98,8 @@ class DataLoader:
         self.cache_dir = Path(CACHE_DIR)
         self.cache_enabled = CACHE_ENABLED
         self.cache_only = cache_only
+        # Per sensor: aantal uren dat uit recorder-history kwam (statistics-modus).
+        self.lts_recorder_supplement_hours: Dict[str, int] = {}
 
         # Zorg dat cache directory bestaat
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -190,6 +197,292 @@ class DataLoader:
         s = pd.concat(parts)
         s = s[~s.index.duplicated(keep='last')].sort_index()
         return s.resample(HA_RESAMPLE_RULE).last().ffill()
+
+    def fetch_ha_statistics(self, entity_id: str, start_date: datetime,
+                            end_date: datetime, factor: float = 1) -> pd.Series:
+        """Haal uurlijkse energie op via long-term statistics (``change`` per uur)."""
+        try:
+            raw = fetch_statistics_change_series(entity_id, start_date, end_date)
+        except HAStatisticsError as e:
+            raise DataFetchError(
+                f"Fout bij ophalen long-term statistics voor {entity_id}: {e}"
+            ) from e
+        if raw is None or raw.empty:
+            return pd.Series(dtype=float)
+        kwh = energy_to_kwh(raw, factor)
+        kwh[kwh < 0] = 0
+        return kwh
+
+    @staticmethod
+    def _normalize_hourly_index(series: pd.Series) -> pd.Series:
+        """Normaliseer een uurlijkse Series naar Europe/Amsterdam."""
+        if series is None or series.empty:
+            return pd.Series(dtype=float)
+        idx = pd.DatetimeIndex(pd.to_datetime(series.index))
+        if idx.tz is None:
+            idx = idx.tz_localize('Europe/Amsterdam')
+        else:
+            idx = idx.tz_convert('Europe/Amsterdam')
+        out = pd.Series(series.to_numpy(), index=idx)
+        return out[~out.index.duplicated(keep='last')].sort_index()
+
+    def _fetch_hourly_energy_hybrid(self, entity_id: str, start_date: datetime,
+                                    end_date: datetime, factor: float) -> pd.Series:
+        """
+        Haal uurlijkse energie op via LTS, aangevuld met recorder-history waar LTS ontbreekt.
+
+        Dit dekt sensoren waar statistics pas later zijn begonnen (bijv. PV), terwijl
+        de recorder nog wel history heeft voor dezelfde periode.
+        """
+        lts = self._normalize_hourly_index(
+            self.fetch_ha_statistics(entity_id, start_date, end_date, factor)
+        )
+
+        start_ams = pd.Timestamp(start_date, tz='UTC').tz_convert('Europe/Amsterdam')
+        end_ams = pd.Timestamp(end_date, tz='UTC').tz_convert('Europe/Amsterdam')
+        expected_hours = int((end_ams.floor('h') - start_ams.floor('h')) / pd.Timedelta(hours=1)) + 1
+        lts_in_window = lts.loc[(lts.index >= start_ams) & (lts.index <= end_ams)] if not lts.empty else lts
+        lts_coverage = len(lts_in_window) / max(expected_hours, 1)
+
+        if lts_coverage >= HISTORY_COVERAGE_MIN_FRACTION:
+            self.lts_recorder_supplement_hours[entity_id] = 0
+            return lts
+
+        if self.cache_only and (lts is None or lts.empty):
+            return lts
+
+        hist_15m = self._normalize_hourly_index(
+            energy_to_kwh(self.fetch_ha_data(entity_id, start_date, end_date), factor)
+        )
+        if hist_15m is None or hist_15m.empty:
+            self.lts_recorder_supplement_hours[entity_id] = 0
+            return lts
+
+        hist_h = hist_15m.resample('1h').sum()
+        hist_h[hist_h < 0] = 0
+
+        if lts is None or lts.empty:
+            self.lts_recorder_supplement_hours[entity_id] = len(hist_h)
+            return hist_h
+
+        supplement_idx = hist_h.index.difference(lts.index)
+        self.lts_recorder_supplement_hours[entity_id] = len(supplement_idx)
+        if len(supplement_idx) > 0:
+            print(
+                f"  {entity_id}: {len(supplement_idx)} uur aangevuld vanuit recorder-history "
+                f"(geen long-term statistics)"
+            )
+
+        return lts.combine_first(hist_h).sort_index()
+
+    @staticmethod
+    def _consumption_energy_columns() -> list[str]:
+        cols = ['grid_import', 'grid_export']
+        if sensor_enabled(PV_PRODUCTION_SENSOR):
+            cols.append('pv_production')
+        if sensor_enabled(EV_CHARGING_SENSOR):
+            cols.append('ev_charging')
+        return cols
+
+    @staticmethod
+    def _finalize_consumption_df(df: pd.DataFrame) -> pd.DataFrame:
+        """Markeer echte meetdata en vul ontbrekende energiewaarden met 0."""
+        energy_cols = [c for c in DataLoader._consumption_energy_columns() if c in df.columns]
+        if energy_cols:
+            df = df.copy()
+            df['has_real_data'] = df[energy_cols].notna().any(axis=1)
+            df[energy_cols] = df[energy_cols].fillna(0)
+        else:
+            df = df.copy()
+            df['has_real_data'] = False
+        return df
+
+    @staticmethod
+    def _validate_history_coverage(consumption: pd.DataFrame, start_date: datetime,
+                                   end_date: datetime) -> None:
+        """Controleer of opgehaalde HA-data de gevraagde periode dekt."""
+        if consumption is None or consumption.empty:
+            raise DataFetchError(
+                DataLoader._history_coverage_error_message(
+                    start_date, end_date, None, "geen data ontvangen"
+                )
+            )
+
+        start_ams = pd.Timestamp(start_date, tz='UTC').tz_convert('Europe/Amsterdam')
+        end_ams = pd.Timestamp(end_date, tz='UTC').tz_convert('Europe/Amsterdam')
+        freq = '1h' if HA_DATA_SOURCE == 'statistics' else '15min'
+        step = pd.Timedelta(hours=1) if freq == '1h' else pd.Timedelta(minutes=15)
+
+        idx = pd.DatetimeIndex(pd.to_datetime(consumption.index))
+        if idx.tz is None:
+            idx = idx.tz_localize('Europe/Amsterdam')
+        else:
+            idx = idx.tz_convert('Europe/Amsterdam')
+        consumption = consumption.copy()
+        consumption.index = idx
+
+        in_window = consumption.loc[
+            (consumption.index >= start_ams) & (consumption.index <= end_ams)
+        ]
+        if in_window.empty:
+            raise DataFetchError(
+                DataLoader._history_coverage_error_message(
+                    start_date, end_date, None, "geen meetdata in de gevraagde periode"
+                )
+            )
+
+        energy_cols = DataLoader._consumption_energy_columns()
+        present_energy = [c for c in energy_cols if c in in_window.columns]
+        if not present_energy:
+            raise DataFetchError(
+                DataLoader._history_coverage_error_message(
+                    start_date, end_date, None, "geen energiekolommen in dataset"
+                )
+            )
+
+        if 'has_real_data' in in_window.columns:
+            # NaN = oude cache zonder markering; die rijen hadden wel degelijk meetdata.
+            real = in_window[in_window['has_real_data'].fillna(True).astype(bool)]
+        else:
+            # Oudere caches zonder has_real_data: aanwezigheid op de index telt als meetdata.
+            real = in_window
+
+        if real.empty:
+            raise DataFetchError(
+                DataLoader._history_coverage_error_message(
+                    start_date, end_date, None, "geen meetdata in de gevraagde periode"
+                )
+            )
+
+        tolerance = pd.Timedelta(days=HISTORY_COVERAGE_TOLERANCE_DAYS)
+        first_covered = real.index.min()
+        if first_covered > start_ams + tolerance:
+            sensor_labels = {
+                'grid_import': f"grid_import / {GRID_IMPORT_SENSOR}",
+                'grid_export': f"grid_export / {GRID_EXPORT_SENSOR}",
+            }
+            if sensor_enabled(PV_PRODUCTION_SENSOR):
+                sensor_labels['pv_production'] = f"pv_production / {PV_PRODUCTION_SENSOR}"
+            if sensor_enabled(EV_CHARGING_SENSOR):
+                sensor_labels['ev_charging'] = f"ev_charging / {EV_CHARGING_SENSOR}"
+
+            worst_col = None
+            worst_start = None
+            for col in present_energy:
+                col_data = in_window[col].dropna()
+                if col_data.empty:
+                    col_start = None
+                else:
+                    col_start = col_data.index.min()
+                if col_start is None:
+                    worst_col = col
+                    worst_start = None
+                    break
+                if worst_start is None or col_start > worst_start:
+                    worst_col = col
+                    worst_start = col_start
+
+            detail = sensor_labels.get(worst_col or 'grid_import', present_energy[0])
+            raise DataFetchError(
+                DataLoader._history_coverage_error_message(
+                    start_date, end_date, worst_start or first_covered, detail
+                )
+            )
+
+        last_covered = in_window.index.max()
+        grid_start = first_covered.floor(freq)
+        grid_end = last_covered.ceil(freq)
+        expected_steps = int((grid_end - grid_start) / step) + 1
+        coverage_fraction = len(in_window) / max(expected_steps, 1)
+        if coverage_fraction < HISTORY_COVERAGE_MIN_FRACTION:
+            raise DataFetchError(
+                DataLoader._history_coverage_error_message(
+                    start_date,
+                    end_date,
+                    first_covered,
+                    (
+                        f"dekking {coverage_fraction * 100:.0f}% "
+                        f"(minimaal {HISTORY_COVERAGE_MIN_FRACTION * 100:.0f}% vereist)"
+                    ),
+                )
+            )
+
+    @staticmethod
+    def _history_coverage_error_message(start_date: datetime, end_date: datetime,
+                                      available_from: Optional[pd.Timestamp],
+                                      detail: str) -> str:
+        requested_days = (end_date - start_date).days
+        available_line = (
+            f"  Beschikbaar:  vanaf {available_from:%Y-%m-%d %H:%M} ({detail})"
+            if available_from is not None
+            else f"  Beschikbaar:  {detail}"
+        )
+        if HA_DATA_SOURCE == "statistics":
+            solutions = (
+                "Oplossingen:\n"
+                "  1. Controleer in Home Assistant onder Developer tools → Statistics of je "
+                "sensoren long-term statistics hebben voor de gevraagde periode.\n"
+                "  2. Verklein de simulatieperiode: python main.py --days <aantal>\n"
+                "  3. Wacht tot er meer statistieken zijn verzameld (nieuwe sensoren hebben "
+                "geen jaren aan LTS)."
+            )
+            intro = (
+                "De long-term statistics dekken niet de gevraagde simulatieperiode.\n\n"
+            )
+        else:
+            solutions = (
+                "Oplossingen:\n"
+                "  1. Schakel over op long-term statistics:\n"
+                "       HA_DATA_SOURCE = \"statistics\"\n"
+                "       TIME_RESOLUTION_MINUTES = 60\n"
+                "     (Controleer eerst in HA: Developer tools → Statistics dat je sensoren data hebben.)\n"
+                "  2. Verleng de recorder-retentie in Home Assistant "
+                "(Instellingen → Systeem → Recorder) en haal opnieuw op.\n"
+                f"  3. Verklein de simulatieperiode: python main.py --days <aantal>"
+            )
+            intro = (
+                "De recorder-history dekt niet de gevraagde simulatieperiode.\n\n"
+                "Je Home Assistant recorder bewaart waarschijnlijk maar korte historie.\n\n"
+            )
+        return (
+            f"{intro}"
+            f"  Gevraagd:     {start_date:%Y-%m-%d %H:%M} t/m {end_date:%Y-%m-%d %H:%M} "
+            f"({requested_days} dagen)\n"
+            f"{available_line}\n\n"
+            f"{solutions}"
+        )
+
+    def _fetch_consumption_lts_range(self, start_date: datetime,
+                                     end_date: datetime) -> pd.DataFrame:
+        """Haal verbruiksdata op via long-term statistics (uurlijks), met history-aanvulling."""
+        print("Bezig met ophalen van energiedata uit Home Assistant (long-term statistics)...")
+        self.lts_recorder_supplement_hours = {}
+
+        grid_import = self._fetch_hourly_energy_hybrid(
+            GRID_IMPORT_SENSOR, start_date, end_date, GRID_IMPORT_ENERGY_FACTOR)
+        grid_export = self._fetch_hourly_energy_hybrid(
+            GRID_EXPORT_SENSOR, start_date, end_date, GRID_EXPORT_ENERGY_FACTOR)
+        if sensor_enabled(PV_PRODUCTION_SENSOR):
+            pv_production = self._fetch_hourly_energy_hybrid(
+                PV_PRODUCTION_SENSOR, start_date, end_date, PV_PRODUCTION_ENERGY_FACTOR)
+        else:
+            pv_production = pd.Series(dtype=float)
+        if sensor_enabled(EV_CHARGING_SENSOR):
+            ev_charging = self._fetch_hourly_energy_hybrid(
+                EV_CHARGING_SENSOR, start_date, end_date, EV_CHARGING_ENERGY_FACTOR)
+        else:
+            ev_charging = pd.Series(dtype=float)
+
+        df = pd.DataFrame({
+            'grid_import': grid_import,
+            'grid_export': grid_export,
+            'pv_production': pv_production,
+            'ev_charging': ev_charging,
+        })
+        df = self._finalize_consumption_df(df)
+        df.index = pd.to_datetime(df.index, utc=True).tz_convert('Europe/Amsterdam')
+        df['ev_plugged'] = 0
+        return df
 
     @staticmethod
     def plug_state_to_bool(states: pd.Series) -> pd.Series:
@@ -558,8 +851,8 @@ class DataLoader:
             'grid_export': grid_export,
             'pv_production': pv_production,
             'ev_charging': ev_charging,
-        }).fillna(0)
-
+        })
+        df = self._finalize_consumption_df(df)
         df.index = pd.to_datetime(df.index, utc=True).tz_convert('Europe/Amsterdam')
         if sensor_enabled(EV_PLUG_STATUS_SENSOR):
             ev_plug_state = self.fetch_ha_state_series(EV_PLUG_STATUS_SENSOR, start_date, end_date)
@@ -593,6 +886,8 @@ class DataLoader:
         agg = {c: 'sum' for c in energy_cols if c in df.columns}
         if 'ev_plugged' in df.columns:
             agg['ev_plugged'] = 'max'
+        if 'has_real_data' in df.columns:
+            agg['has_real_data'] = 'max'
         return df.resample('1h').agg(agg)
 
     def _fetch_legacy_energy_range(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
@@ -640,37 +935,58 @@ class DataLoader:
 
     def load_energy_data(self, start_date: datetime, end_date: datetime) -> pd.DataFrame:
         """Laad energiedata voor de periode, incrementeel aangevuld vanuit de cache."""
-        consumption_15m = self._load_incremental(
-            CONSUMPTION_CACHE_TYPE, start_date, end_date, self._fetch_consumption_range
-        )
-
-        # Backward compatibility: oude gecombineerde uur-cache als er nog geen
-        # kwartierverbruik is opgebouwd en we in uurmodus draaien.
-        if (consumption_15m is None or consumption_15m.empty) and TIME_RESOLUTION_MINUTES == 60:
-            df = self._load_incremental(
-                LEGACY_ENERGY_CACHE_TYPE, start_date, end_date, self._fetch_legacy_energy_range
+        if HA_DATA_SOURCE == "statistics":
+            consumption = self._load_incremental(
+                CONSUMPTION_CACHE_1H_LTS, start_date, end_date,
+                self._fetch_consumption_lts_range,
             )
-        else:
+            if consumption is None or consumption.empty:
+                raise DataFetchError(
+                    "Geen long-term statistics beschikbaar voor de gevraagde periode. "
+                    "Controleer in Home Assistant onder Developer tools → Statistics of je "
+                    "sensoren long-term statistics hebben."
+                )
+            self._validate_history_coverage(consumption, start_date, end_date)
             prices = self._load_prices(start_date, end_date)
-            if TIME_RESOLUTION_MINUTES == 15:
-                consumption = consumption_15m
-            else:
-                consumption = self._aggregate_consumption_hourly(consumption_15m)
+            consumption = consumption.drop(columns=['has_real_data'], errors='ignore')
             df = self._join_consumption_and_prices(consumption, prices)
-
-        # Robuustheid: oudere caches zonder EV plug-status alsnog aanvullen.
-        if sensor_enabled(EV_PLUG_STATUS_SENSOR) and 'ev_plugged' not in df.columns:
-            if self.cache_only:
-                df = df.copy()
-                df['ev_plugged'] = 0
-            else:
-                print("Cache upgraden: EV plug-status toevoegen...")
-                df = df.copy()
-                df['ev_plugged'] = self._fetch_ev_plugged_aligned(start_date, end_date, df.index)
-        elif 'ev_plugged' in df.columns:
-            df['ev_plugged'] = df['ev_plugged'].fillna(0).astype(int)
-        else:
             df['ev_plugged'] = 0
+        else:
+            consumption_15m = self._load_incremental(
+                CONSUMPTION_CACHE_TYPE, start_date, end_date, self._fetch_consumption_range
+            )
+
+            # Backward compatibility: oude gecombineerde uur-cache als er nog geen
+            # kwartierverbruik is opgebouwd en we in uurmodus draaien.
+            if (consumption_15m is None or consumption_15m.empty) and TIME_RESOLUTION_MINUTES == 60:
+                df = self._load_incremental(
+                    LEGACY_ENERGY_CACHE_TYPE, start_date, end_date, self._fetch_legacy_energy_range
+                )
+            else:
+                self._validate_history_coverage(consumption_15m, start_date, end_date)
+                prices = self._load_prices(start_date, end_date)
+                consumption_15m = consumption_15m.drop(columns=['has_real_data'], errors='ignore')
+                if TIME_RESOLUTION_MINUTES == 15:
+                    consumption = consumption_15m
+                else:
+                    consumption = self._aggregate_consumption_hourly(consumption_15m)
+                consumption = consumption.drop(columns=['has_real_data'], errors='ignore')
+                df = self._join_consumption_and_prices(consumption, prices)
+
+            # Robuustheid: oudere caches zonder EV plug-status alsnog aanvullen.
+            if sensor_enabled(EV_PLUG_STATUS_SENSOR) and 'ev_plugged' not in df.columns:
+                if self.cache_only:
+                    df = df.copy()
+                    df['ev_plugged'] = 0
+                else:
+                    print("Cache upgraden: EV plug-status toevoegen...")
+                    df = df.copy()
+                    df['ev_plugged'] = self._fetch_ev_plugged_aligned(
+                        start_date, end_date, df.index)
+            elif 'ev_plugged' in df.columns:
+                df['ev_plugged'] = df['ev_plugged'].fillna(0).astype(int)
+            else:
+                df['ev_plugged'] = 0
 
         if df is None or df.empty:
             raise DataFetchError(
@@ -678,7 +994,7 @@ class DataLoader:
                 f"{start_date:%Y-%m-%d %H:%M} -> {end_date:%Y-%m-%d %H:%M}"
             )
 
-        return df
+        return df.drop(columns=['has_real_data'], errors='ignore')
 
     def _align_plugged(self, plug_state: pd.Series, target_index: pd.DatetimeIndex) -> pd.Series:
         """Zet plug-status om naar 0/1 en lijn uit op de gegeven (Amsterdam-tz) index."""
