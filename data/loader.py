@@ -248,7 +248,8 @@ class DataLoader:
             self.lts_recorder_supplement_hours[entity_id] = 0
             return lts
 
-        if self.cache_only and (lts is None or lts.empty):
+        if self.cache_only:
+            self.lts_recorder_supplement_hours[entity_id] = 0
             return lts
 
         hist_15m = self._normalize_hourly_index(
@@ -972,6 +973,12 @@ class DataLoader:
                     consumption = self._aggregate_consumption_hourly(consumption_15m)
                 consumption = consumption.drop(columns=['has_real_data'], errors='ignore')
                 df = self._join_consumption_and_prices(consumption, prices)
+
+            if df is None or df.empty:
+                raise DataFetchError(
+                    f"Geen energiedata beschikbaar voor "
+                    f"{start_date:%Y-%m-%d %H:%M} -> {end_date:%Y-%m-%d %H:%M}"
+                )
 
             # Robuustheid: oudere caches zonder EV plug-status alsnog aanvullen.
             if sensor_enabled(EV_PLUG_STATUS_SENSOR) and 'ev_plugged' not in df.columns:
