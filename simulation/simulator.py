@@ -68,7 +68,8 @@ class EnergySimulator:
 
     def run_simulation(self, prepared_data: pd.DataFrame, scenario: str,
                       capacity: float, charge_rate: float, discharge_rate: float,
-                      wear_cost_per_kwh: float = 0.0) -> SimulationResult:
+                      wear_cost_per_kwh: float = 0.0,
+                      house_col: str = "house_consumption") -> SimulationResult:
         """
         Voer een razendsnelle array-gebaseerde simulatie uit.
         """
@@ -98,7 +99,10 @@ class EnergySimulator:
 
         # Input arrays
         pv = df['pv_production'].to_numpy()
-        house = df['house_consumption'].to_numpy()
+        if house_col in df.columns:
+            house = df[house_col].to_numpy()
+        else:
+            house = df['house_consumption'].to_numpy()
         prices = df['price_kwh'].to_numpy()
         
         # Oracles/Forecasts — prijsdrempels (configureerbare percentielen, berekend
@@ -836,13 +840,145 @@ class EnergySimulator:
             },
         }
 
+    def append_thermal_configs(
+        self,
+        detail: Dict,
+        thermal_prepared: pd.DataFrame,
+        *,
+        top_n: int = 3,
+    ) -> Dict:
+        """
+        Voeg thermal-blok A (standalone) en blok C (top-N met profile) toe aan detail.
+
+        ``thermal_prepared`` moet kolommen house_thermal_{baseline,conservative,profile,oracle} bevatten.
+        """
+        from settings import THERMAL_COMBINED_TOP_N
+
+        top_n = top_n or THERMAL_COMBINED_TOP_N
+        configs = detail["configs"]
+        dynamic = configs.get("dynamic")
+        if dynamic is None:
+            return detail
+        fixed = configs.get("fixed", dynamic)
+        baseline_dyn = dynamic["summary"]["cost"] + dynamic["summary"]["sav_dyn"]
+        baseline_fixed = fixed["summary"]["cost"] + fixed["summary"]["sav_fixed"]
+        measured_pv = has_current_pv()
+        baseline_pv_key = f"{1.0:.4f}" if measured_pv else "wp0"
+
+        tier_labels = {
+            "conservative": "Warmtebatterij (conservatief)",
+            "profile": "Warmtebatterij (profiel)",
+            "oracle": "Warmtebatterij (oracle)",
+        }
+        for tier in ("conservative", "profile", "oracle"):
+            col = f"house_thermal_{tier}"
+            if col not in thermal_prepared.columns:
+                continue
+            data = thermal_prepared.copy()
+            res = self.run_simulation(data, "dynamic", 0, 0, 0, house_col=col)
+            configs[f"thermal|{tier}"] = self._chartify(
+                res, baseline_fixed, baseline_dyn, 0.0,
+                pv_factor=1.0, pv_key=baseline_pv_key,
+            )
+
+        ranking = self.detail_to_ranking_df(detail)
+        if ranking is not None and not ranking.empty:
+            top_opts = ranking.sort_values("Annual_Return_Pct", ascending=False).head(top_n)
+            opt_by_key = {o["key"]: o for o in detail.get("options", [])}
+            for _, row in top_opts.iterrows():
+                opt_key = row["OptionKey"]
+                scenario = row["ScenarioKey"]
+                opt = opt_by_key.get(opt_key)
+                if opt is None or scenario == "dynamic":
+                    continue
+                col = "house_thermal_profile"
+                if col not in thermal_prepared.columns:
+                    continue
+                data = self._scale_pv_variant(thermal_prepared, opt, measured_pv)
+                cap = opt["storage_kwh"]
+                wear = (0.5 * opt.get("battery_investment", opt["investment"]) /
+                        (cap * BATTERY_CYCLE_LIFE)) if cap > 0 else 0.0
+                res = self.run_simulation(
+                    data, scenario,
+                    capacity=opt["storage_kwh"],
+                    charge_rate=opt["power_kw"],
+                    discharge_rate=opt["power_kw"],
+                    wear_cost_per_kwh=wear,
+                    house_col=col,
+                )
+                configs[f"thermal|profile|{scenario}|{opt_key}"] = self._chartify(
+                    res, baseline_fixed, baseline_dyn, opt["investment"],
+                    pv_factor=opt["pv_factor"], pv_key=opt["pv_key"],
+                )
+        detail["thermal_tiers"] = list(tier_labels.keys())
+        detail["configs"] = configs
+        return detail
+
     def detail_to_ranking_df(self, detail: Dict) -> pd.DataFrame:
         """Leid een ranglijst (alle hardware-opties × strategie) af voor advies/overzicht."""
         opt_by_key = {o['key']: o for o in detail.get('options', [])}
         scen_label = {'battery': 'Overschotopslag', 'pvopt': 'Zelfvoorziening',
-                      'combined': 'Prijsarbitrage', 'dynamic': 'Geen batterij'}
+                      'combined': 'Prijsarbitrage', 'dynamic': 'Geen batterij',
+                      'conservative': 'Warmte (conservatief)', 'profile': 'Warmte (profiel)',
+                      'oracle': 'Warmte (oracle)'}
         rows = []
         for key, cfg in detail['configs'].items():
+            if key.startswith('thermal|'):
+                parts = key.split('|')
+                if len(parts) == 2:
+                    _, tier = parts
+                    s = cfg['summary']
+                    rows.append({
+                        'OptionKey': f'thermal_{tier}',
+                        'ScenarioKey': tier,
+                        'Option': scen_label.get(tier, tier),
+                        'OptionLinks': [],
+                        'Strategy': scen_label.get(tier, tier),
+                        'Storage_kWh': 0,
+                        'Power_kW': 0,
+                        'PV_extra_Wp': 0,
+                        'Investment': 0,
+                        'Hardware_Investment': 0,
+                        'Extra_Costs': 0,
+                        'Savings_vs_Dynamic': s['sav_dyn'],
+                        'Lifetime_Savings': round(s['lifetime_net'] + s['investment']),
+                        'Savings_vs_Fixed': s['sav_fixed'],
+                        'ROI_Years': s['roi'] if s['roi'] is not None else 999,
+                        'Self_Consumption': s['self_cons'],
+                        'Cycles_Year': s['cycles'],
+                        'Annual_Return_Pct': s.get('annual_return_pct', 0),
+                        'Lifetime_Net': s['lifetime_net'],
+                    })
+                elif len(parts) >= 4:
+                    _, tier, scenario, opt_key = parts[0], parts[1], parts[2], parts[3]
+                    opt = opt_by_key.get(opt_key)
+                    if opt is None:
+                        continue
+                    s = cfg['summary']
+                    hw = round(opt.get('hardware_investment', s['investment']))
+                    extra = round(opt.get('extra_costs', 0))
+                    rows.append({
+                        'OptionKey': opt_key,
+                        'ScenarioKey': f'{scenario}+thermal',
+                        'Option': opt['label'] + ' + warmte',
+                        'OptionLinks': opt.get('item_links', []),
+                        'Strategy': scen_label.get(scenario, scenario) + ' + warmte',
+                        'Storage_kWh': opt['storage_kwh'],
+                        'Power_kW': opt['power_kw'],
+                        'PV_extra_Wp': opt['pv_extra_wp'],
+                        'Investment': hw + extra,
+                        'Hardware_Investment': hw,
+                        'Extra_Costs': extra,
+                        'Savings_vs_Dynamic': s['sav_dyn'],
+                        'Lifetime_Savings': round(s['lifetime_net'] + s['investment']),
+                        'Savings_vs_Fixed': s['sav_fixed'],
+                        'ROI_Years': s['roi'] if s['roi'] is not None else 999,
+                        'Self_Consumption': s['self_cons'],
+                        'Cycles_Year': s['cycles'],
+                        'Annual_Return_Pct': s.get('annual_return_pct', 0),
+                        'Lifetime_Net': s['lifetime_net'],
+                    })
+                continue
             if '|' not in key:
                 continue
             scenario, opt_key = key.split('|')

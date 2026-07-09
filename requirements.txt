@@ -13,3 +13,4 @@ matplotlib>=3.8
 seaborn>=0.13
 requests>=2.31
 websocket-client>=1.8
+tqdm>=4.66

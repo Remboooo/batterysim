@@ -130,3 +130,13 @@ ARBITRAGE_EXPENSIVE_QUANTILE = 0.75   # Prijs in dit hoogste deel van het venste
 ARBITRAGE_SOLAR_RESERVE_MAX_FRAC = 0.50  # Max. deel van de capaciteit dat voor verwacht PV-overschot wordt vrijgehouden
 ARBITRAGE_MIN_GRID_CHARGE_KWH = 0.05  # Minimale netlading per uur bij 60-min resolutie (schaalt automatisch mee)
 SOLAR_ORACLE_HORIZON_HOURS = 8        # Vooruitkijk-venster (uren) voor PV-overschot-reservering
+
+# Warmtebatterij-module (optioneel; zie thermal/)
+ENABLE_THERMAL_BATTERY = False
+THERMAL_CALIBRATION_DAYS = 365  # zelfde als SIMULATION_DAYS; HA-data wordt gecachet in data/cache/
+THERMAL_OFF_HYSTERESIS_C = 1.0
+THERMAL_PRESENCE_THRESHOLD = 0.7
+THERMAL_PRESENCE_HORIZON_HOURS = 6
+THERMAL_COMBINED_TOP_N = 3
+# None = standaard ruimtedefinities uit thermal/rooms.py
+THERMAL_ROOMS = None

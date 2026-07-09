@@ -29,8 +29,10 @@ from settings import (
     INVESTMENT_VAT_RECLAIMABLE,
     HA_DATA_SOURCE,
     TIME_RESOLUTION_MINUTES,
+    THERMAL_COMBINED_TOP_N,
     has_current_pv,
     has_ev_charging,
+    has_thermal_battery,
 )
 from simulation.simulator import EnergySimulator
 from analysis.reporter import SimulationReporter
@@ -44,7 +46,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def run_optimization(simulator: EnergySimulator, days_back: int = 365):
+def run_optimization(simulator: EnergySimulator, days_back: int = 365, *, thermal: bool = False):
     """Bouw alle simulatiedata op voor het interactieve rapport."""
     logger.info("Data laden en voorbereiden...")
     prepared_data = simulator.load_and_prepare_data(days_back)
@@ -56,6 +58,14 @@ def run_optimization(simulator: EnergySimulator, days_back: int = 365):
         f"batterij-opties x 3 strategieën)..."
     )
     detail = simulator.build_detail_dataset(prepared_data, options)
+
+    if thermal:
+        from thermal.pipeline import prepare_with_thermal
+        logger.info("Thermal profielen toevoegen...")
+        thermal_prepared, _, _ = prepare_with_thermal(simulator, days_back)
+        detail = simulator.append_thermal_configs(
+            detail, thermal_prepared, top_n=THERMAL_COMBINED_TOP_N)
+
     ranking_df = simulator.detail_to_ranking_df(detail)
     logger.info("Detail-dataset voltooid.")
     return ranking_df, detail
@@ -83,6 +93,20 @@ def parse_arguments():
                         help="Open het rapport niet automatisch in de browser")
     parser.add_argument("--cache-only", action="store_true",
                         help="Gebruik alleen gecachte data; haal geen nieuwe data op")
+    parser.add_argument("--thermal", action="store_true",
+                        help="Voeg warmtebatterij-scenario's toe (vereist kalibratie-artifact)")
+    parser.add_argument("--thermal-calibrate", action="store_true",
+                        help="Kalibreer thermal model en sla artifact op")
+    parser.add_argument("--thermal-validate", action="store_true",
+                        help="Genereer standalone thermal validatierapport (fase 1)")
+    parser.add_argument("--force-recalibrate", action="store_true",
+                        help="Forceer herkalibratie ook als artifact bestaat")
+    parser.add_argument("--thermal-output", type=str, default=None,
+                        help="Pad voor thermal validatierapport")
+    parser.add_argument("--thermal-json", type=str, default=None,
+                        help="Pad voor machine-leesbare thermal JSON (validatie/kalibratie)")
+    parser.add_argument("--thermal-no-html", action="store_true",
+                        help="Geen HTML-validatierapport (alleen JSON als --thermal-json gezet)")
     return parser.parse_args()
 
 
@@ -119,6 +143,7 @@ def print_config():
     print(f"  Tijdresolutie: {_resolution_label}")
     print(f"  PV: {'gemeten (' + str(int(PV_CURRENT_WP or 0)) + ' Wp)' if has_current_pv() else 'geen / hypothetisch uit CSV'}")
     print(f"  EV: {'ingeschakeld' if has_ev_charging() else 'uitgeschakeld'}")
+    print(f"  Warmtebatterij: {'ingeschakeld' if has_thermal_battery() else 'uitgeschakeld'}")
     print(f"  Simulatieperiode: {SIMULATION_DAYS} dagen")
     print("=" * 50 + "\n")
 
@@ -140,11 +165,61 @@ def main():
     validate_runtime_config()
     print_config()
 
+    simulator = EnergySimulator(cache_only=args.cache_only)
+
     try:
-        simulator = EnergySimulator(cache_only=args.cache_only)
-        ranking_df, detail = run_optimization(simulator, args.days)
+        if args.thermal_calibrate:
+            from thermal.pipeline import run_calibrate
+            days = args.days
+            artifact = run_calibrate(
+                simulator, days, force=args.force_recalibrate, json_path=args.thermal_json)
+            path = artifact.get("config_hash", "?")
+            print(f"\nThermal model gekalibreerd (hash {path}).")
+            print("Volgende stap: python main.py --thermal-validate")
+            if args.thermal_validate:
+                from thermal.pipeline import run_validate
+                _, vpath, jpath = run_validate(
+                    simulator, days, output_path=args.thermal_output,
+                    json_path=args.thermal_json, write_html=not args.thermal_no_html,
+                    open_browser=not args.no_open)
+                if vpath:
+                    print(f"Validatierapport: {vpath}")
+                if jpath:
+                    print(f"Validatie-JSON: {jpath}")
+            elif args.thermal_json:
+                print(f"Kalibratie-JSON: {args.thermal_json}")
+            return
+
+        if args.thermal_validate:
+            from thermal.pipeline import run_validate
+            days = args.days
+            validation, vpath, jpath = run_validate(
+                simulator, days, output_path=args.thermal_output,
+                json_path=args.thermal_json, write_html=not args.thermal_no_html,
+                open_browser=not args.no_open)
+            if vpath:
+                print(f"\nValidatierapport: {vpath}")
+            if jpath:
+                print(f"Validatie-JSON: {jpath}")
+            hvac = validation.get("hvac", {})
+            print(
+                f"HVAC fysica: {hvac.get('physics_kwh', 0):.0f} kWh "
+                f"({hvac.get('physics_error_pct', 0):+.1f}% vs gemeten) | "
+                f"HA-replay: {hvac.get('ha_replay_kwh', 0):.0f} kWh "
+                f"({hvac.get('ha_replay_error_pct', 0):+.1f}%)"
+            )
+            if not args.thermal:
+                return
+
+        use_thermal = args.thermal or has_thermal_battery()
+        ranking_df, detail = run_optimization(simulator, args.days, thermal=use_thermal)
         report_path = generate_report(
             ranking_df, detail, output_path=args.output, open_browser=not args.no_open)
+    except FileNotFoundError as e:
+        logger.error("%s", e)
+        if "thermal" in str(e).lower() or "warmte" in str(e).lower():
+            print("\nTip: draai eerst python main.py --thermal-calibrate")
+        sys.exit(1)
     except ValueError as e:
         logger.error("%s", e)
         sys.exit(1)

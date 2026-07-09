@@ -20,3 +20,8 @@ def has_current_pv() -> bool:
 def has_ev_charging() -> bool:
     """True als EV-laden wordt meegenomen in de simulatie."""
     return sensor_enabled(config.EV_CHARGING_SENSOR)
+
+
+def has_thermal_battery() -> bool:
+    """True als de warmtebatterij-module actief is."""
+    return bool(config.ENABLE_THERMAL_BATTERY)

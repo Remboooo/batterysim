@@ -107,6 +107,19 @@ class HTMLSimulationReporter:
                 f'(€{o["investment"]:.0f} {_VAT_BASIS_LABEL})</option>'
             )
         hw_opts.append('</optgroup>')
+        thermal_tiers = detail.get('thermal_tiers') or []
+        if thermal_tiers:
+            tier_labels = {
+                'conservative': 'Warmtebatterij — conservatief',
+                'profile': 'Warmtebatterij — profiel (standaard ROI)',
+                'oracle': 'Warmtebatterij — oracle (plafond)',
+            }
+            hw_opts.append('<optgroup label="Warmtebatterij (geen extra investering)">')
+            for tier in thermal_tiers:
+                hw_opts.append(
+                    f'<option value="thermal:{tier}">{html.escape(tier_labels.get(tier, tier))}</option>'
+                )
+            hw_opts.append('</optgroup>')
         strat_opts = ''.join(
             f'<option value="{s["key"]}"{" selected" if s["key"] == best_scenario else ""}>{s["label"]}</option>'
             for s in detail['scenarios']
@@ -170,10 +183,12 @@ const NAMES = {battery:'Overschotopslag', pvopt:'Zelfvoorziening', combined:'Pri
 function $(id){ return document.getElementById(id); }
 function optByKey(k){ return OPTS.find(o => o.key === k); }
 function isReference(hk){ return hk === 'dynamic' || hk === 'fixed'; }
+function isThermal(hk){ return hk.startsWith('thermal:'); }
 
 function cfgFor(){
     const hk = $('hwSel').value;
     if(isReference(hk)) return CFG[hk];
+    if(isThermal(hk)) return CFG['thermal|' + hk.split(':')[1]];
     const o = optByKey(hk);
     if(!o) return CFG['dynamic'];
     if(o.has_battery) return CFG[$('stratSel').value + '|' + hk];
@@ -223,7 +238,7 @@ function updateKPIs(cfg){
 function updateRoiBreakdown(){
     const box = $('roiBreak');
     const hk = $('hwSel').value;
-    if(isReference(hk)){ box.style.display = 'none'; return; }
+    if(isReference(hk) || isThermal(hk)){ box.style.display = 'none'; return; }
     const o = optByKey(hk);
     const cfg = cfgFor();
     if(!o || !cfg){ box.style.display = 'none'; return; }
@@ -420,10 +435,11 @@ function setWeek(i){
 function refreshAll(){
     const hk = $('hwSel').value;
     const ref = isReference(hk);
-    const o = ref ? null : optByKey(hk);
+    const thermal = isThermal(hk);
+    const o = (ref || thermal) ? null : optByKey(hk);
     const hasBattery = !!(o && o.has_battery);
-    $('stratSel').disabled = !hasBattery;
-    $('batNote').style.display = (!ref && o && !hasBattery) ? 'block' : 'none';
+    $('stratSel').disabled = !hasBattery || thermal;
+    $('batNote').style.display = (!ref && !thermal && o && !hasBattery) ? 'block' : 'none';
     const cfg = cfgFor() || CFG['dynamic'];
     updateKPIs(cfg);
     updateRoiBreakdown();
@@ -437,9 +453,16 @@ function refreshAll(){
 function openExplorerFromRank(optionKey, scenarioKey){
     const hw = $('hwSel');
     if(!hw) return;
-    hw.value = optionKey;
+    if(optionKey && optionKey.startsWith('thermal_')){
+        hw.value = 'thermal:' + optionKey.replace('thermal_', '');
+    } else {
+        hw.value = optionKey;
+    }
     const strat = $('stratSel');
-    if(strat && scenarioKey && scenarioKey !== 'dynamic') strat.value = scenarioKey;
+    if(strat && scenarioKey && scenarioKey !== 'dynamic' && !scenarioKey.endsWith('+thermal')
+       && !['conservative','profile','oracle'].includes(scenarioKey)){
+        strat.value = scenarioKey.replace('+thermal', '');
+    }
     refreshAll();
     const explorer = $('explorer');
     if(explorer) explorer.scrollIntoView({behavior:'smooth', block:'start'});
@@ -514,7 +537,10 @@ const STRAT_COLOR = {{
     'Overschotopslag':'#3682c8',
     'Zelfvoorziening':'#7e57c2',
     'Prijsarbitrage':'#41b98c',
-    'Geen batterij':'#969696'
+    'Geen batterij':'#969696',
+    'Warmte (conservatief)':'#e65100',
+    'Warmte (profiel)':'#ef6c00',
+    'Warmte (oracle)':'#ff9800'
 }};
 const RANK_COLS = [
     {{key:'Option',              label:'Hardware-optie',  type:'text',  dir:'asc'}},
@@ -1179,6 +1205,48 @@ voor elke sessie:
         ]
         return ' &nbsp;|&nbsp; '.join(p for p in parts if p)
 
+    def _build_thermal_section(self, detail: Optional[Dict]) -> str:
+        """Vergelijking warmtebatterij-scenario's (blok A)."""
+        if not detail or not detail.get("thermal_tiers"):
+            return ""
+        configs = detail.get("configs", {})
+        tier_labels = {
+            "conservative": "Conservatief",
+            "profile": "Profiel (standaard ROI)",
+            "oracle": "Oracle (plafond)",
+        }
+        rows = []
+        base = configs.get("dynamic", {}).get("summary", {})
+        base_cost = base.get("cost", 0)
+        for tier in detail["thermal_tiers"]:
+            cfg = configs.get(f"thermal|{tier}")
+            if not cfg:
+                continue
+            s = cfg["summary"]
+            rows.append(
+                f"<tr><td>{html.escape(tier_labels.get(tier, tier))}</td>"
+                f"<td style='text-align:right'>€{s.get('cost', 0):.0f}</td>"
+                f"<td style='text-align:right'>€{s.get('sav_dyn', 0):.2f}</td>"
+                f"<td style='text-align:right'>{s.get('self_cons', 0):.1f}%</td></tr>"
+            )
+        if not rows:
+            return ""
+        return f"""
+<div class="section" id="thermal-section">
+    <h2>🌡️ Warmtebatterij — scenariovergelijking</h2>
+    <p>Geen extra investering: alleen slim voorconditioneren via bestaande airco's.
+       Besparing t.o.v. niets doen (dynamisch contract, huidige PV): referentie €{base_cost:.0f}/jaar.</p>
+    <table class="rank-table" style="width:auto">
+        <thead><tr>
+            <th>Scenario</th><th style="text-align:right">Jaarkosten</th>
+            <th style="text-align:right">Besparing/jaar</th><th style="text-align:right">Zelfverbruik PV</th>
+        </tr></thead>
+        <tbody>{''.join(rows)}</tbody>
+    </table>
+    <p class="roi-note">Profiel gebruikt het getrainde aanwezigheidsprofiel; oracle is het theoretische plafond.
+       Gecombineerde batterij+warmte rijen staan in de ROI-ranglijst (top-N hardware × profiel).</p>
+</div>"""
+
     def _create_html_content(self, ranking_df: Optional[pd.DataFrame],
                              detail: Optional[Dict]) -> str:
         """Bouwt de volledige HTML pagina."""
@@ -1197,7 +1265,7 @@ voor elke sessie:
             best_key = best['OptionKey']
             best_scenario = best['ScenarioKey'] if best['ScenarioKey'] in ('battery', 'pvopt', 'combined') else 'combined'
             payback = f"{best['ROI_Years']:.1f} jaar" if best['ROI_Years'] < 900 else "verdient zich niet terug"
-            cyc_note = " (versneld door cycling)" if (best['Cycles_Year'] > 0 and best['Eff_Life_Years'] < 14) else ""
+            cyc_note = " (versneld door cycling)" if (best['Cycles_Year'] > 0 and best.get('Eff_Life_Years', 99) < 14) else ""
             ret = best['Annual_Return_Pct']
             ret_str = f"{ret:.1f}%/jaar".replace('.', ',') if ret > -900 else "n.v.t."
             best_links = best['OptionLinks'] if isinstance(best.get('OptionLinks'), list) else []
@@ -1223,11 +1291,12 @@ voor elke sessie:
                        Jaarlijkse besparing: <strong>€{best['Savings_vs_Dynamic']:.2f}</strong> &nbsp;|&nbsp;
                        Terugverdientijd: <strong>{payback}</strong></p>
                     <p>Cycli/jaar: <strong>{best['Cycles_Year']:.0f}</strong> &nbsp;|&nbsp;
-                       Effectieve levensduur: <strong>{best['Eff_Life_Years']:.1f} jaar{cyc_note}</strong> &nbsp;|&nbsp;
+                       Effectieve levensduur: <strong>{best.get('Eff_Life_Years', 0):.1f} jaar{cyc_note}</strong> &nbsp;|&nbsp;
                        Netto over levensduur: <strong>€{best['Lifetime_Net']:.0f}</strong></p>
                 </div>"""
 
         ranking_section = self._build_ranking_section(ranking_df)
+        thermal_section = self._build_thermal_section(detail)
         explanation_section = self._build_explanation_section(baseline_pv, detail)
         report_meta = self._build_report_meta(detail)
         price_warning = self._build_price_resolution_warning(detail)
@@ -1364,6 +1433,7 @@ voor elke sessie:
 
     {recommendation}
     {ranking_section}
+    {thermal_section}
     {explanation_section}
     {explorer_section}
 
