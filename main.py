@@ -15,7 +15,7 @@ from setup_check import require_local_config
 
 require_local_config()
 
-from config import (
+from settings import (
     BATTERY_ROUND_TRIP_EFFICIENCY,
     FIXED_RATE,
     FIXED_FEED_IN_TARIFF,
@@ -91,7 +91,7 @@ def print_config():
     print("=" * 50)
     print("Batterij:")
     print(f"  Hardware-opties uit: {HARDWARE_CSV}")
-    print(f"  Rondetapefficiëntie: {BATTERY_ROUND_TRIP_EFFICIENCY * 100}%")
+    print(f"  Roundtrip-efficiëntie: {BATTERY_ROUND_TRIP_EFFICIENCY * 100}%")
 
     print("\nContract:")
     print(f"  Vast tarief: €{FIXED_RATE}/kWh")
@@ -124,7 +124,7 @@ def print_config():
 
 
 def validate_runtime_config() -> None:
-    """Extra controle vóór de simulatie (config.py valideert al bij import)."""
+    """Extra controle vóór de simulatie (settings valideert al bij import)."""
     if HA_DATA_SOURCE == "statistics" and TIME_RESOLUTION_MINUTES != 60:
         print(
             "Fout: HA_DATA_SOURCE='statistics' vereist TIME_RESOLUTION_MINUTES=60.\n"
@@ -145,6 +145,9 @@ def main():
         ranking_df, detail = run_optimization(simulator, args.days)
         report_path = generate_report(
             ranking_df, detail, output_path=args.output, open_browser=not args.no_open)
+    except ValueError as e:
+        logger.error("%s", e)
+        sys.exit(1)
     except DataFetchError as e:
         logger.error("Data ophalen mislukt: %s", e)
         sys.exit(1)

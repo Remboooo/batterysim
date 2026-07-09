@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Dict, Optional
 from pathlib import Path
 
-from config import (
+from settings import (
     BATTERY_MIN_SOC,
     BATTERY_MAX_SOC,
     BATTERY_ROUND_TRIP_EFFICIENCY,

@@ -5,7 +5,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 
 from authconfig import HA_URL, HA_TOKEN as TOKEN
-from config import GRID_IMPORT_SENSOR, GRID_EXPORT_SENSOR, EV_CHARGING_SENSOR
+from settings import GRID_IMPORT_SENSOR, GRID_EXPORT_SENSOR, EV_CHARGING_SENSOR
 
 # ============================================================
 # CONFIG

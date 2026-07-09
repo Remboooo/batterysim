@@ -6,6 +6,9 @@ land in version control.
 
 Use cumulative daily energy counters (kWh/Wh, reset at midnight) for all
 energy sensors. See README.md for details.
+
+Application code imports validated settings via ``settings.py`` — do not add
+functions or validation logic here; keep this file constants-only.
 """
 
 from typing import List, Optional, Union
@@ -13,7 +16,7 @@ from typing import List, Optional, Union
 # Batterijconfiguratie (capaciteit en vermogen komen uit battery_options.csv)
 BATTERY_MIN_SOC = 0.0   # Ondergrens bruikbare SoC als fractie van nominale capaciteit (0–1)
 BATTERY_MAX_SOC = 1.0   # Bovengrens bruikbare SoC als fractie van nominale capaciteit (0–1)
-BATTERY_ROUND_TRIP_EFFICIENCY = 0.90  # Rondetapefficiëntie (0-1)
+BATTERY_ROUND_TRIP_EFFICIENCY = 0.90  # Roundtrip-efficiëntie (0-1)
 BATTERY_DEGRADATION_PER_YEAR = 0.02  # Jaarlijkse degradatie (0-1)
 BATTERY_LIFETIME_YEARS = 15  # Kalenderlevensduur: jaren tot einde levensduur door enkel kalenderveroudering
 BATTERY_CYCLE_LIFE = 6000  # Cyclus-levensduur: full-equivalent cycli tot einde levensduur
@@ -44,19 +47,6 @@ ENABLE_SALDERING = False  # Salderingsregeling in- of uitschakelen
 ENERGY_TAX_INCL_VAT = 0.1108    # Energiebelasting (€/kWh, incl. BTW)
 PURCHASE_FEE_INCL_VAT = 0.0182  # Inkoopvergoeding leverancier (€/kWh, incl. BTW)
 FEEDIN_FEE_INCL_VAT = 0.0182    # Verkoop-/terugleververgoeding (€/kWh, incl. BTW)
-
-
-def dynamic_import_price(spot):
-    """All-in importprijs (€/kWh) uit de kale spotprijs (excl. BTW).
-
-    Werkt met floats, numpy-arrays en pandas-Series.
-    """
-    return spot * VAT_RATE + ENERGY_TAX_INCL_VAT + PURCHASE_FEE_INCL_VAT
-
-
-def dynamic_export_price(spot):
-    """All-in teruglever-/exportprijs (€/kWh) uit de kale spotprijs (excl. BTW)."""
-    return spot * VAT_RATE + FEEDIN_FEE_INCL_VAT
 
 # EV configuratie
 EV_MAX_CHARGE_RATE_KW = 11.0  # Maximaal laadvermogen EV in kW
@@ -140,78 +130,3 @@ ARBITRAGE_EXPENSIVE_QUANTILE = 0.75   # Prijs in dit hoogste deel van het venste
 ARBITRAGE_SOLAR_RESERVE_MAX_FRAC = 0.50  # Max. deel van de capaciteit dat voor verwacht PV-overschot wordt vrijgehouden
 ARBITRAGE_MIN_GRID_CHARGE_KWH = 0.05  # Minimale netlading per uur bij 60-min resolutie (schaalt automatisch mee)
 SOLAR_ORACLE_HORIZON_HOURS = 8        # Vooruitkijk-venster (uren) voor PV-overschot-reservering
-
-# Validatie van configuratieparameters
-# Zorg dat SoC-fracties tussen 0 en 1 liggen en min < max
-BATTERY_MIN_SOC = max(0.0, min(1.0, BATTERY_MIN_SOC))
-BATTERY_MAX_SOC = max(0.0, min(1.0, BATTERY_MAX_SOC))
-if BATTERY_MIN_SOC >= BATTERY_MAX_SOC:
-    raise ValueError(
-        f"BATTERY_MIN_SOC ({BATTERY_MIN_SOC}) moet kleiner zijn dan BATTERY_MAX_SOC ({BATTERY_MAX_SOC})"
-    )
-BATTERY_ROUND_TRIP_EFFICIENCY = max(0.0, min(1.0, BATTERY_ROUND_TRIP_EFFICIENCY))
-BATTERY_DEGRADATION_PER_YEAR = max(0.0, min(1.0, BATTERY_DEGRADATION_PER_YEAR))
-EV_CHARGE_EFFICIENCY = max(0.0, min(1.0, EV_CHARGE_EFFICIENCY))
-
-# Zorg dat de arbitrage-percentielen tussen 0 en 1 liggen
-ARBITRAGE_CHEAP_QUANTILE = max(0.0, min(1.0, ARBITRAGE_CHEAP_QUANTILE))
-ARBITRAGE_DISCHARGE_QUANTILE = max(0.0, min(1.0, ARBITRAGE_DISCHARGE_QUANTILE))
-ARBITRAGE_EXPENSIVE_QUANTILE = max(0.0, min(1.0, ARBITRAGE_EXPENSIVE_QUANTILE))
-ARBITRAGE_SOLAR_RESERVE_MAX_FRAC = max(0.0, min(1.0, ARBITRAGE_SOLAR_RESERVE_MAX_FRAC))
-
-if TIME_RESOLUTION_MINUTES not in (15, 60):
-    raise ValueError(
-        f"TIME_RESOLUTION_MINUTES moet 15 of 60 zijn, niet {TIME_RESOLUTION_MINUTES}"
-    )
-
-if HA_DATA_SOURCE not in ("history", "statistics"):
-    raise ValueError(
-        f"HA_DATA_SOURCE moet 'history' of 'statistics' zijn, niet {HA_DATA_SOURCE!r}"
-    )
-
-if HA_DATA_SOURCE == "statistics" and TIME_RESOLUTION_MINUTES != 60:
-    raise ValueError(
-        "HA_DATA_SOURCE='statistics' vereist TIME_RESOLUTION_MINUTES=60. "
-        "Long-term statistics zijn alleen op uurbasis beschikbaar voor periodes van ~1 jaar. "
-        "Zet TIME_RESOLUTION_MINUTES op 60, of gebruik HA_DATA_SOURCE='history' voor kwartiersimulatie."
-    )
-
-HISTORY_COVERAGE_TOLERANCE_DAYS = max(0, int(HISTORY_COVERAGE_TOLERANCE_DAYS))
-HISTORY_COVERAGE_MIN_FRACTION = max(0.0, min(1.0, float(HISTORY_COVERAGE_MIN_FRACTION)))
-
-
-def time_step_hours() -> float:
-    """Duur van één simulatiestap in uren (1.0 bij uurprijzen, 0.25 bij kwartierprijzen)."""
-    return TIME_RESOLUTION_MINUTES / 60.0
-
-
-def energy_per_step(rate_kw: float) -> float:
-    """Maximale energie (kWh) per simulatiestap bij een gegeven vermogen (kW)."""
-    return rate_kw * time_step_hours()
-
-
-def sensor_enabled(entity_id: Optional[Union[str, object]]) -> bool:
-    """True als een HA-entity-ID is ingevuld (niet None/leeg)."""
-    if entity_id is None:
-        return False
-    return bool(str(entity_id).strip())
-
-
-def energy_to_kwh(interval_delta, factor: float = 1000):
-    """Zet energie-delta per interval uit HA om naar kWh.
-
-    ``interval_delta`` komt uit de diff van een cumulatieve dagteller.
-    ``factor``: 1000 als de teller in kWh staat, 1 als de teller in Wh staat.
-    Werkt met floats, numpy-arrays en pandas-Series.
-    """
-    return interval_delta * float(factor) / 1000.0
-
-
-def has_current_pv() -> bool:
-    """True als er gemeten PV is: sensor ingevuld én PV_CURRENT_WP > 0."""
-    return sensor_enabled(PV_PRODUCTION_SENSOR) and float(PV_CURRENT_WP or 0) > 0
-
-
-def has_ev_charging() -> bool:
-    """True als EV-laden wordt meegenomen in de simulatie."""
-    return sensor_enabled(EV_CHARGING_SENSOR)

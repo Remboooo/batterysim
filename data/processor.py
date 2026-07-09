@@ -9,8 +9,9 @@ import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
 from typing import Dict, Tuple, Optional
+import logging
 
-from config import (
+from settings import (
     FIXED_RATE,
     FIXED_FEED_IN_TARIFF,
     dynamic_import_price,
@@ -25,6 +26,9 @@ from config import (
     energy_per_step,
     has_ev_charging,
 )
+from settings import sanitize_energy_kwh
+
+logger = logging.getLogger(__name__)
 
 class DataProcessor:
     """Klasse voor het voorbewerken van data en genereren van vooruitkijkende (rolling) metrics."""
@@ -56,6 +60,18 @@ class DataProcessor:
         df['house_consumption'] = (
             df['pv_production'] + df['grid_import'] - df['grid_export'] - df['ev_charging']
         ).clip(lower=0)
+
+        for col in ('grid_import', 'grid_export', 'pv_production', 'ev_charging', 'house_consumption'):
+            if col not in df.columns:
+                continue
+            numeric = pd.to_numeric(df[col], errors='coerce')
+            bad = ~np.isfinite(numeric.to_numpy(dtype=float))
+            if bad.any():
+                logger.warning(
+                    "%d niet-eindige waarden in %s na energiebalans; gezet op 0.",
+                    int(bad.sum()), col,
+                )
+            df[col] = sanitize_energy_kwh(numeric)
 
         # Bereken zelfverbruik van zonne-energie
         df['solar_self_consumption'] = np.minimum(df['pv_production'], df['house_consumption'] + df['ev_charging'])

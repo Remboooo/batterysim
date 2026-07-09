@@ -12,7 +12,7 @@ import logging
 from scipy.optimize import linprog
 from scipy import sparse
 
-from config import (
+from settings import (
     BATTERY_MIN_SOC,
     BATTERY_MAX_SOC,
     BATTERY_ROUND_TRIP_EFFICIENCY,
@@ -41,6 +41,7 @@ from config import (
     HA_DATA_SOURCE,
 )
 from data.loader import DataLoader, price_data_assumptions
+from settings import sanitize_energy_kwh
 from data.processor import DataProcessor
 
 logging.basicConfig(level=logging.INFO)
@@ -266,8 +267,8 @@ class EnergySimulator:
         Kiest per uur vrij tussen: import, export, batterij laden (uit PV of net),
         ontladen (naar huis of net) en PV-curtailment. Round-trip efficiency en de
         asymmetrie tussen de all-in import- en exportprijs zitten in het model. Beide
-        prijzen komen uit de centrale opbouw (config.dynamic_import_price /
-        dynamic_export_price): import = spot*BTW + energiebelasting + inkoopvergoeding,
+        prijzen komen uit de centrale opbouw (settings.dynamic_import_price /
+        settings.dynamic_export_price): import = spot*BTW + energiebelasting + inkoopvergoeding,
         export = spot*BTW + verkoopvergoeding. Twee modi bepalen de doelfunctie:
 
         mode='arbitrage' (Prijsarbitrage): minimaliseer de echte jaarrekening
@@ -290,6 +291,8 @@ class EnergySimulator:
         di=ontladen (AC-zijde), cu=PV-curtailment, soc=lading (kWh).
         """
         n = len(pv)
+        pv = np.asarray(sanitize_energy_kwh(pv), dtype=float)
+        load = np.asarray(sanitize_energy_kwh(load), dtype=float)
         prices = np.asarray(prices, dtype=float)
         if np.isnan(prices).any():
             valid = prices[~np.isnan(prices)]
@@ -317,7 +320,8 @@ class EnergySimulator:
             # geen slijtage-term in deze strategie
         else:
             c[GE:GE + n] = -allin_export
-            c[CH:CH + n] = wear_cost_per_kwh   # slijtagekosten per kWh laden
+            wear = float(wear_cost_per_kwh) if np.isfinite(wear_cost_per_kwh) else 0.0
+            c[CH:CH + n] = wear   # slijtagekosten per kWh laden
 
         # Bounds per variabele
         GRID_CAP = 1e4  # ruime, eindige cap om onbegrensdheid bij negatieve prijzen te voorkomen

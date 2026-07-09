@@ -7,6 +7,7 @@ het ophalen van dynamische prijzen, en het beheren van caching.
 
 import pickle
 import time
+import logging
 import pandas as pd
 import numpy as np
 import requests
@@ -18,7 +19,7 @@ from pathlib import Path
 class DataFetchError(RuntimeError):
     """Fout bij het ophalen van externe data (Home Assistant of prijs-API)."""
 
-from config import (
+from settings import (
     GRID_IMPORT_SENSOR,
     GRID_EXPORT_SENSOR,
     PV_PRODUCTION_SENSOR,
@@ -39,6 +40,7 @@ from config import (
     energy_to_kwh,
 )
 from authconfig import HA_URL, HA_TOKEN
+from settings import sanitize_energy_kwh
 from data.ha_statistics import fetch_statistics_change_series, HAStatisticsError
 
 # Verbruik wordt altijd per kwartier opgeslagen; prijzen per gekozen resolutie.
@@ -47,6 +49,8 @@ CONSUMPTION_CACHE_1H_LTS = 'consumption_1h_lts_hybrid'
 PRICES_CACHE_1H = 'prices_1h'
 PRICES_CACHE_15M = 'prices_15m'
 LEGACY_ENERGY_CACHE_TYPE = 'energy_data'  # oude gecombineerde uur-cache
+
+logger = logging.getLogger(__name__)
 
 HA_RESAMPLE_RULE = '15min'
 
@@ -209,8 +213,7 @@ class DataLoader:
             ) from e
         if raw is None or raw.empty:
             return pd.Series(dtype=float)
-        kwh = energy_to_kwh(raw, factor)
-        kwh[kwh < 0] = 0
+        kwh = sanitize_energy_kwh(energy_to_kwh(raw, factor))
         return kwh
 
     @staticmethod
@@ -291,8 +294,19 @@ class DataLoader:
         energy_cols = [c for c in DataLoader._consumption_energy_columns() if c in df.columns]
         if energy_cols:
             df = df.copy()
-            df['has_real_data'] = df[energy_cols].notna().any(axis=1)
-            df[energy_cols] = df[energy_cols].fillna(0)
+            raw_cols = {
+                col: pd.to_numeric(df[col], errors='coerce') for col in energy_cols
+            }
+            df['has_real_data'] = pd.DataFrame(raw_cols).notna().any(axis=1)
+            for col in energy_cols:
+                numeric = raw_cols[col]
+                bad = ~np.isfinite(numeric.to_numpy(dtype=float))
+                if bad.any():
+                    logger.warning(
+                        "%d niet-eindige waarden in %s; gezet op 0.",
+                        int(bad.sum()), col,
+                    )
+                df[col] = sanitize_energy_kwh(numeric)
         else:
             df = df.copy()
             df['has_real_data'] = False
