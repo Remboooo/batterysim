@@ -3,14 +3,25 @@
 Deze gids beschrijft hoe je het **drift-model** kalibreert en valideert voor
 een ander huis met ClimaControl / multi-split en Home Assistant.
 
-Het model is per ruimte een simpel 4-parameter data-gedreven driftmodel
+Het model is per ruimte een simpel 5-parameter data-gedreven driftmodel
 (lineaire regressie, geen fysische 1R1C-simulatie):
 
 ```
-dT/dt = a·(T_out−T_room) + b·PV            ← natuurlijke drift
+dT/dt = q0 + a·(T_out−T_room) + b·PV       ← natuurlijke drift (q0 = interne warmtewinst)
 dT/dt = drift + cooling_rate (≤0)           ← airco koelen
 dT/dt = drift + heating_rate (≥0)           ← airco verwarmen
 ```
+
+`a` en `b` zijn fysisch geforceerd ≥ 0. De fit gebeurt op **geaggregeerde
+HVAC-off vensters** (meerdere aaneengesloten off-uren tegelijk, niet losse
+uurwaarden) — op 1-uursresolutie is de natuurlijke drift van een goed
+geïsoleerde kamer vaak kleiner dan de meetruis, waardoor een fit op losse
+uren geen betrouwbaar signaal vindt (en het teken van `a`/`b` in feite
+willekeurig wordt). Per ruimte wordt het vensterlengte (uit een kandidatenlijst,
+doorgaans 6–24 uur) gekozen die de beste R² oplevert; die R² staat in het
+validatierapport en is de eerste plek om te kijken of een ruimte betrouwbaar
+gefit is. Cooling/heating rates blijven wél op uurresolutie gefit (het
+HVAC-effect zelf is groot genoeg t.o.v. de ruis).
 
 Het model voorspelt kamertemperatuur **6 uur vooruit** (met bekende
 toekomstige buitentemp, HVAC-modus en PV) en gebruikt **open-loop replay**
@@ -107,10 +118,15 @@ De fit zelf is een lineaire regressie per ruimte en duurt milliseconden; de
 tijd gaat vooral naar het (eventueel) ophalen van HA-data in stap 3. Output:
 `data/cache/thermal_model.pkl`.
 
-Gekalibreerde parameters per ruimte: **a** (koppeling met buitentemp),
-**b** (zoninstraling per kWh PV), **cooling_rate**/**heating_rate** (°C/h bij
-actieve airco), plus `drift_rmse` en de aantal-uren-per-modus (`n_off`,
-`n_cool`, `n_heat`) die gebruikt zijn om te fitten.
+Gekalibreerde parameters per ruimte: **q0** (interne warmtewinst, °C/h),
+**a** (koppeling met buitentemp), **b** (zoninstraling per kWh PV),
+**cooling_rate**/**heating_rate** (°C/h bij actieve airco), plus **drift_r2**
+(betrouwbaarheid van de gekozen fit — kijk hier eerst als een ruimte er
+vreemd uitziet), **fit_window_hours** (gekozen aggregatievenster),
+`drift_rmse` en de aantal-uren-per-modus (`n_off`, `n_cool`, `n_heat`).
+De terminal-output waarschuwt als `drift_r2` onder `LOW_CONFIDENCE_R2`
+(0.05, zie `thermal/calibrate.py`) zit — neem die ruimte's parameters dan
+met een korrel zout.
 
 ---
 

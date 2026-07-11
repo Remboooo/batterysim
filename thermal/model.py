@@ -1,12 +1,26 @@
 """Drift-model per ruimte: simpel, data-gedreven, verslaat persistence.
 
-Model (geen constante term — fysisch: bij T_room=T_out en PV=0 is drift nul):
-    dT/dt = a·(T_out − T_room) + b·PV              (natuurlijke drift)
-    dT/dt = drift + cooling_rate                    (airco koelen, ≤0)
-    dT/dt = drift + heating_rate                    (airco verwarmen, ≥0)
+Model:
+    dT/dt = q0 + a·(T_out − T_room) + b·PV          (natuurlijke drift)
+    dT/dt = drift + cooling_rate                     (airco koelen, ≤0)
+    dT/dt = drift + heating_rate                      (airco verwarmen, ≥0)
 
-Parameters worden gefit met lineaire regressie op HVAC-off periodes.
-Cooling/heating rates worden geforceerd op het juiste teken.
+``q0`` is interne warmtewinst (bewoning, gesloten deur, apparatuur) — niet nul
+te veronderstellen. ``a`` en ``b`` worden fysisch geforceerd ≥ 0 (buiten kan
+een kamer alleen richting buitentemp trekken, PV kan alleen opwarmen, nooit
+afkoelen).
+
+Op uurresolutie is de natuurlijke drift voor een goed geïsoleerde kamer vaak
+kleiner dan de meetruis (deuren, bewoning, sensorkwantisatie) — een fit op
+losse uurwaarden vindt dan vrijwel geen signaal (R² ≈ 0) en de teken van
+``a``/``b`` is bij zo'n fit in feite willekeurig. Daarom wordt de drift-fit
+gedaan op geaggregeerde vensters (meerdere aaneengesloten HVAC-off uren
+tegelijk): per venster de gemiddelde (T_out−T_room) en PV tegen de
+gemiddelde uurlijkse ΔT over dat venster. Het venster (uit
+``FIT_WINDOW_CANDIDATES_H``) wordt per ruimte gekozen als degene met de beste
+R² — in de praktijk meestal 6–24 uur, niet per se het langste beschikbare.
+Cooling/heating rates blijven op uurresolutie gefit (daar is het HVAC-effect
+zelf groot genoeg t.o.v. de ruis om direct te meten).
 """
 
 from __future__ import annotations
@@ -16,6 +30,14 @@ from typing import Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import lsq_linear
+
+# Kandidaat-vensters (uren) voor de geaggregeerde drift-fit, langste eerst.
+FIT_WINDOW_CANDIDATES_H: Tuple[int, ...] = (24, 12, 6, 3, 1)
+# Minimum aantal geaggregeerde samples om een venster te overwegen.
+MIN_FIT_SAMPLES = 100
+# Absolute ondergrens (samples) om sowieso nog te proberen te fitten.
+MIN_VIABLE_SAMPLES = 48
 
 
 @dataclass
@@ -23,14 +45,55 @@ class DriftParams:
     """Gekalibreerde drift-parameters per ruimte."""
     a: float  # koppeling met buitentemperatuur (1/h)
     b: float  # zoninstraling (K per kWh PV)
-    
+    q0: float = 0.0  # interne warmtewinst (K/h, bewoning/apparatuur/gesloten deur)
+
     cooling_rate: float = 0.0   # temperatuurdaling per uur bij koelen (≤0)
     heating_rate: float = 0.0   # temperatuurstijging per uur bij verwarmen (≥0)
-    
-    drift_rmse: float = 0.0
+
+    drift_rmse: float = 0.0   # uurresolutie RMSE van de drift-fit (vergelijkbaar met forecast-RMSE)
+    drift_r2: float = 0.0     # R² van de gekozen geaggregeerde fit — betrouwbaarheidsmaat
+    fit_window_hours: int = 1  # gekozen aggregatievenster
+    n_fit_samples: int = 0     # aantal geaggregeerde samples in het gekozen venster
     n_off: int = 0
     n_cool: int = 0
     n_heat: int = 0
+
+
+def _windowed_off_samples(
+    meas_arr: np.ndarray,
+    t_out_arr: np.ndarray,
+    pv_arr: np.ndarray,
+    off_mask: np.ndarray,
+    window_h: int,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Bouw (mean_tdiff, mean_pv, gemiddelde uurlijkse dT) per aaneengesloten off-venster."""
+    n = len(meas_arr)
+    xs_td, xs_pv, ys = [], [], []
+    for i in range(n - window_h):
+        if not off_mask[i:i + window_h].all():
+            continue
+        t0, t1 = meas_arr[i], meas_arr[i + window_h]
+        if not (np.isfinite(t0) and np.isfinite(t1)):
+            continue
+        tdseg = t_out_arr[i:i + window_h] - meas_arr[i:i + window_h]
+        pvseg = pv_arr[i:i + window_h]
+        if not (np.isfinite(tdseg).all() and np.isfinite(pvseg).all()):
+            continue
+        xs_td.append(tdseg.mean())
+        xs_pv.append(pvseg.mean())
+        ys.append((t1 - t0) / window_h)
+    return np.array(xs_td), np.array(xs_pv), np.array(ys)
+
+
+def _fit_constrained(t_diff: np.ndarray, pv: np.ndarray, y: np.ndarray) -> Tuple[np.ndarray, float]:
+    """Fit [q0, a, b] met a,b ≥ 0 (fysisch: buiten/zon kunnen alleen richting opwarming trekken)."""
+    X = np.column_stack([np.ones_like(t_diff), t_diff, pv])
+    result = lsq_linear(X, y, bounds=([-np.inf, 0.0, 0.0], [np.inf, np.inf, np.inf]))
+    pred = X @ result.x
+    ss_res = np.sum((y - pred) ** 2)
+    ss_tot = np.sum((y - y.mean()) ** 2)
+    r2 = float(1 - ss_res / ss_tot) if ss_tot > 0 else 0.0
+    return result.x, r2
 
 
 def fit_drift_model(
@@ -44,37 +107,59 @@ def fit_drift_model(
         thermal_df.get("pv_production", pd.Series(0, index=thermal_df.index)),
         errors="coerce",
     ).fillna(0.0)
-    
+
     if meas is None or t_out is None or len(meas) < 48:
         return None
-    
+
     dT = meas.diff().shift(-1)
     t_diff = t_out - meas
-    
+
     from thermal.controller import ha_replay_mode
     modes = np.array([ha_replay_mode(thermal_df.iloc[i], room_id) for i in range(len(thermal_df))])
-    
-    # --- Drift fit op HVAC-off periodes (alleen a·(Tout−Troom) + b·PV, geen constante) ---
+
     off_mask = (
         (modes == "off")
         & dT.notna().to_numpy()
         & t_diff.notna().to_numpy()
         & np.isfinite(t_diff.to_numpy())
     )
-    
-    if off_mask.sum() < 48:
+    n_off = int(off_mask.sum())
+    if n_off < MIN_VIABLE_SAMPLES:
         return None
-    
-    X = np.column_stack([
-        t_diff[off_mask].to_numpy(),
-        pv[off_mask].to_numpy(),
-    ])
-    y = dT[off_mask].to_numpy()
-    coeffs, residuals, rank, singular = np.linalg.lstsq(X, y, rcond=None)
-    y_pred = X @ coeffs
-    drift_rmse = float(np.sqrt(np.mean((y - y_pred) ** 2)))
-    
-    # --- Koel-effect (geforceerd ≤ 0) ---
+
+    meas_arr = meas.to_numpy()
+    t_out_arr = t_out.to_numpy()
+    pv_arr = pv.to_numpy()
+
+    # --- Drift fit: kies per ruimte het aggregatievenster met de beste R² ---
+    candidates = []
+    for window_h in FIT_WINDOW_CANDIDATES_H:
+        td, pvw, y = _windowed_off_samples(meas_arr, t_out_arr, pv_arr, off_mask, window_h)
+        if len(td) < MIN_FIT_SAMPLES:
+            continue
+        coeffs, r2 = _fit_constrained(td, pvw, y)
+        candidates.append((r2, window_h, len(td), coeffs))
+
+    if not candidates:
+        # Te weinig data voor het kleinste venster op de sample-drempel — val terug op 1h
+        # zolang er nog minimaal MIN_VIABLE_SAMPLES samples zijn (zelfde ondergrens als voorheen).
+        td, pvw, y = _windowed_off_samples(meas_arr, t_out_arr, pv_arr, off_mask, 1)
+        if len(td) < MIN_VIABLE_SAMPLES:
+            return None
+        coeffs, r2 = _fit_constrained(td, pvw, y)
+        candidates = [(r2, 1, len(td), coeffs)]
+
+    r2, fit_window_hours, n_fit_samples, coeffs = max(candidates, key=lambda c: c[0])
+    q0, a, b = (float(v) for v in coeffs)
+
+    # --- Uurresolutie RMSE van de drift-fit (voor vergelijkbaarheid met forecast-metrics) ---
+    y_hourly = dT[off_mask].to_numpy()
+    pred_hourly = q0 + a * t_diff[off_mask].to_numpy() + b * pv[off_mask].to_numpy()
+    drift_rmse = float(np.sqrt(np.mean((y_hourly - pred_hourly) ** 2)))
+
+    params_for_residual = DriftParams(a=a, b=b, q0=q0)
+
+    # --- Koel-effect (geforceerd ≤ 0), residual t.o.v. de gefitte drift-baseline ---
     cool_mask = (
         (modes == "cool")
         & dT.notna().to_numpy()
@@ -83,16 +168,12 @@ def fit_drift_model(
     cooling_rate = 0.0
     n_cool = int(cool_mask.sum())
     if n_cool > 24:
-        Xc = np.column_stack([
-            t_diff[cool_mask].to_numpy(),
-            pv[cool_mask].to_numpy(),
-        ])
-        drift_c = Xc @ coeffs
+        drift_c = q0 + a * t_diff[cool_mask].to_numpy() + b * pv[cool_mask].to_numpy()
         actual_c = dT[cool_mask].to_numpy()
         raw = float(np.mean(actual_c - drift_c))
         cooling_rate = min(0.0, raw)  # forceer ≤ 0
-    
-    # --- Verwarmings-effect (geforceerd ≥ 0) ---
+
+    # --- Verwarmings-effect (geforceerd ≥ 0), residual t.o.v. de gefitte drift-baseline ---
     heat_mask = (
         (modes == "heat")
         & dT.notna().to_numpy()
@@ -101,30 +182,30 @@ def fit_drift_model(
     heating_rate = 0.0
     n_heat = int(heat_mask.sum())
     if n_heat > 24:
-        Xh = np.column_stack([
-            t_diff[heat_mask].to_numpy(),
-            pv[heat_mask].to_numpy(),
-        ])
-        drift_h = Xh @ coeffs
+        drift_h = q0 + a * t_diff[heat_mask].to_numpy() + b * pv[heat_mask].to_numpy()
         actual_h = dT[heat_mask].to_numpy()
         raw = float(np.mean(actual_h - drift_h))
         heating_rate = max(0.0, raw)  # forceer ≥ 0
-    
+
     return DriftParams(
-        a=float(coeffs[0]),
-        b=float(coeffs[1]),
+        a=a,
+        b=b,
+        q0=q0,
         cooling_rate=cooling_rate,
         heating_rate=heating_rate,
         drift_rmse=drift_rmse,
-        n_off=int(off_mask.sum()),
+        drift_r2=r2,
+        fit_window_hours=fit_window_hours,
+        n_fit_samples=n_fit_samples,
+        n_off=n_off,
         n_cool=n_cool,
         n_heat=n_heat,
     )
 
 
 def _drift_per_hour(t_room: float, t_out: float, pv_kwh: float, params: DriftParams) -> float:
-    """Bereken natuurlijke drift (°C/h) — geen constante term."""
-    return params.a * (t_out - t_room) + params.b * pv_kwh
+    """Bereken natuurlijke drift (°C/h), inclusief interne warmtewinst q0."""
+    return params.q0 + params.a * (t_out - t_room) + params.b * pv_kwh
 
 
 def simulate_drift(

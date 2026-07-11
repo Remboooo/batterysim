@@ -91,7 +91,7 @@ def run_validate(
             continue
         
         params = DriftParams(
-            a=r["a"], b=r["b"],
+            a=r["a"], b=r["b"], q0=r.get("q0", 0.0),
             cooling_rate=r.get("cooling_rate", 0),
             heating_rate=r.get("heating_rate", 0),
         )
@@ -192,6 +192,7 @@ def _room_charts(rooms_cfg: Dict, sim_data: Dict) -> str:
 
 def _generate_html(thermal_df, artifact, validation, sim_data, days) -> str:
     import json as _json
+    from thermal.calibrate import LOW_CONFIDENCE_R2
     rooms_cfg = artifact.get("rooms", {})
     
     mrows = ""
@@ -217,10 +218,14 @@ def _generate_html(thermal_df, artifact, validation, sim_data, days) -> str:
         if "a" not in r:
             continue
         label = r.get("label", rid)
+        r2 = r.get("drift_r2", 0.0)
+        r2_cls = "good" if r2 >= 0.15 else ("warn" if r2 >= LOW_CONFIDENCE_R2 else "bad")
         prows += (
             f"<tr><td>{label}</td>"
-            f"<td>{r['a']:.4f}</td><td>{r['b']:.4f}</td>"
+            f"<td>{r.get('q0', 0.0):+.4f}</td><td>{r['a']:.4f}</td><td>{r['b']:.4f}</td>"
             f"<td>{r.get('cooling_rate',0):.4f}</td><td>{r.get('heating_rate',0):.4f}</td>"
+            f"<td class='{r2_cls}'>{r2:.3f}</td>"
+            f"<td>{r.get('fit_window_hours', 1)}h</td>"
             f"<td>{r.get('drift_rmse',0):.3f}</td>"
             f"<td>{r.get('n_off',0)}</td><td>{r.get('n_cool',0)}</td><td>{r.get('n_heat',0)}</td></tr>"
         )
@@ -253,11 +258,19 @@ th{{background:#f0f4f8}}
 
 <section class="guide"><h2>📖 Model</h2>
 <pre style="background:#f5f5f5;padding:.75rem;border-radius:4px">
-dT/dt = a·(T<sub>out</sub>−T<sub>room</sub>) + b·PV            ← drift (geen constante — fysisch: nul bij evenwicht)
+dT/dt = q0 + a·(T<sub>out</sub>−T<sub>room</sub>) + b·PV        ← drift (q0 = interne warmtewinst)
 dT/dt = drift + cooling_rate (≤0)                  ← airco koelen
 dT/dt = drift + heating_rate (≥0)                  ← airco verwarmen
 </pre>
-<p><strong>4 parameters per ruimte</strong>, gefit met lineaire regressie op HVAC-off periodes. Cooling/heating rates worden geforceerd op het fysisch juiste teken.</p>
+<p><strong>5 parameters per ruimte.</strong> <code>a</code> en <code>b</code> zijn fysisch
+geforceerd ≥ 0; <code>q0</code> mag vrij zijn (kan negatief zijn bij bv. constante
+mechanische afzuiging). Gefit op geaggregeerde HVAC-off vensters (het venster met
+de beste R² per ruimte, meestal 6–24 uur — op losse uurwaarden is de natuurlijke
+drift voor een goed geïsoleerde kamer vaak kleiner dan de meetruis). Cooling/heating
+rates blijven op uurresolutie gefit als residual t.o.v. die drift-baseline, en worden
+geforceerd op het fysisch juiste teken. Een lage R² (rood/oranje in de tabel
+hieronder) betekent dat er voor die ruimte weinig betrouwbaar signaal is gevonden —
+neem <code>a</code>/<code>b</code>/<code>q0</code> dan met een korrel zout.</p>
 <p><strong>Grafieken:</strong></p>
 <ul>
 <li><span class="swatch meas"></span> <strong>Grijs</strong> = gemeten temperatuur</li>
@@ -273,7 +286,7 @@ dT/dt = drift + heating_rate (≥0)                  ← airco verwarmen
 
 <h2>🔧 Parameters</h2>
 <table>
-<tr><th>Ruimte</th><th>a (T<sub>out</sub>)</th><th>b (PV)</th><th>cool °C/h</th><th>heat °C/h</th><th>drift RMSE</th><th>n<sub>off</sub></th><th>n<sub>cool</sub></th><th>n<sub>heat</sub></th></tr>
+<tr><th>Ruimte</th><th>q0 (intern)</th><th>a (T<sub>out</sub>)</th><th>b (PV)</th><th>cool °C/h</th><th>heat °C/h</th><th>fit R²</th><th>venster</th><th>drift RMSE</th><th>n<sub>off</sub></th><th>n<sub>cool</sub></th><th>n<sub>heat</sub></th></tr>
 {prows}</table>
 
 <h2>📈 Temperatuur per Ruimte (laatste ~7 dagen)</h2>
