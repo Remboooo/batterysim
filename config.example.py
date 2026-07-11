@@ -138,5 +138,27 @@ THERMAL_OFF_HYSTERESIS_C = 1.0
 THERMAL_PRESENCE_THRESHOLD = 0.7
 THERMAL_PRESENCE_HORIZON_HOURS = 6
 THERMAL_COMBINED_TOP_N = 3
-# None = standaard ruimtedefinities uit thermal/rooms.py
+# Fractie van nominaal thermisch vermogen bij temperatuursimulatie (fallback zonder fan_mode)
+THERMAL_TEMP_MODULATION_FRAC = 0.35
+# Max. temperatuurverandering per uur in simulatie (realistische traagheid kamertemp)
+THERMAL_MAX_TEMP_STEP_C_PER_H = 1.0
+# Bij replay/kalibratie met gemeten Q: cap op max ΔT/uur voorkomt divergentie bij te lage C
+THERMAL_REPLAY_BOUNDED = True
+# ClimaControl fan_mode → max. modulatiefractie (auto, 1–4)
+THERMAL_FAN_FRAC = {
+    "auto": 0.70,
+    "1": 0.35,
+    "2": 0.50,
+    "3": 0.70,
+    "4": 1.00,
+}
+# Regeltijd setpoint-fout in regelmodel (uren)
+THERMAL_MODULATION_TAU_H = 2.0
+# Minimaal relatief vermogen bij operating + kleine regelfout
+THERMAL_Q_IDLE_FRAC = 0.08
+# Gladstrijken gemeten Q (uren, rolling mean bij operating) — vermindert sparse-consumption pieken
+THERMAL_Q_SMOOTH_HOURS = 3
+# Anker-stap bij kalibratie rolling forecast (uren) — groter = sneller, iets ruwer
+THERMAL_FORECAST_ANCHOR_STRIDE = 6
+# None = ruimtedefinities uit thermal/rooms.py (kopieer thermal/rooms.example.py)
 THERMAL_ROOMS = None

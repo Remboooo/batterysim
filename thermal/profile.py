@@ -8,20 +8,22 @@ import numpy as np
 import pandas as pd
 
 from settings import time_step_hours
-from thermal.controller import ha_replay_mode, gates_open, simulate_room_series
+from thermal.controller import ha_replay_mode, simulate_room_series
 from thermal.model import RoomParams, electrical_kw, params_from_artifact
 from thermal.artifacts import load_presence_profile
 from thermal.presence import presence_expected_series
-from thermal.rooms import DEFAULT_OUTDOOR_SYSTEMS, get_thermal_rooms
+from thermal.power_alloc import distribute_measured_kwh
+from thermal.columns import hvac_energy_kwh, hvac_power_kw
+from thermal.rooms_registry import get_outdoor_systems, get_thermal_rooms
 
 ModeSource = Literal["simulated", "ha_replay"]
 
 
 def measured_hvac_kwh(thermal_df: pd.DataFrame, outdoor_systems: Optional[Dict] = None) -> pd.Series:
-    outdoor_systems = outdoor_systems or DEFAULT_OUTDOOR_SYSTEMS
+    outdoor_systems = outdoor_systems or get_outdoor_systems()
     total = pd.Series(0.0, index=thermal_df.index)
     for sys_id in outdoor_systems:
-        col = f"hvac_kwh_{sys_id}"
+        col = hvac_energy_kwh(sys_id)
         if col in thermal_df.columns:
             total = total + thermal_df[col].fillna(0.0)
     return total.rename("hvac_measured_kwh")
@@ -46,17 +48,14 @@ def _cap_system_power(
 
 
 def _distribute_measured_kwh(
-    active: List[Tuple[str, float]],
+    active_ids: List[str],
     measured_kwh: float,
+    row: pd.Series,
+    sys_id: str,
+    rooms: Dict,
 ) -> Dict[str, float]:
-    """Verdeel gemeten outdoor-kWh over actieve ruimtes (gewogen naar nominaal elec)."""
-    if measured_kwh <= 0 or not active:
-        return {}
-    total = sum(p for _, p in active)
-    if total <= 0:
-        share = measured_kwh / len(active)
-        return {rid: share for rid, _ in active}
-    return {rid: measured_kwh * (p / total) for rid, p in active}
+    """Verdeel gemeten outdoor-kWh (consumption-gewogen)."""
+    return distribute_measured_kwh(active_ids, measured_kwh, row, sys_id, rooms)
 
 
 def _build_mode_arrays(
@@ -103,8 +102,6 @@ def _build_mode_arrays(
                     if arr[i] != "off":
                         continue
                     row = thermal_df.iloc[i]
-                    if not gates_open(row, room_id):
-                        continue
                     op = row.get(op_col)
                     if pd.notna(op) and bool(op):
                         replay = ha_replay_mode(row, room_id)
@@ -136,7 +133,7 @@ def simulate_hvac_kwh(
     cap_at_measured: alleen validatie — per uur/outdoor maximaal gemeten kWh.
     """
     rooms = get_thermal_rooms()
-    outdoor_systems = artifact.get("outdoor_systems", DEFAULT_OUTDOOR_SYSTEMS)
+    outdoor_systems = artifact.get("outdoor_systems", get_outdoor_systems())
     dt = time_step_hours()
     n = len(thermal_df)
     t_out = thermal_df["outdoor_temp"].to_numpy()
@@ -151,9 +148,9 @@ def simulate_hvac_kwh(
     for i in range(n):
         row = thermal_df.iloc[i]
         for sys_id, sys_cfg in outdoor_systems.items():
-            pcol = f"hvac_power_{sys_id}"
-            kcol = f"hvac_kwh_{sys_id}"
-            measured_kw = float(row.get(pcol, 0) or 0) / 1000.0 if pcol in thermal_df.columns else 0.0
+            pcol = hvac_power_kw(sys_id)
+            kcol = hvac_energy_kwh(sys_id)
+            measured_kw = float(row.get(pcol, 0) or 0) if pcol in thermal_df.columns else 0.0
             measured_kwh = float(row.get(kcol, 0) or 0) if kcol in thermal_df.columns else measured_kw * dt
             max_kw = float(sys_cfg.get("max_elec_kw", 0) or 0) or None
 
@@ -171,7 +168,10 @@ def simulate_hvac_kwh(
 
             if mode_source == "ha_replay":
                 if measured_kwh > 0:
-                    allocated = _distribute_measured_kwh(active, measured_kwh)
+                    active_ids = [rid for rid, _ in active]
+                    allocated = _distribute_measured_kwh(
+                        active_ids, measured_kwh, row, sys_id, rooms,
+                    )
                     if not allocated:
                         total_kwh[i] += measured_kwh
                     else:

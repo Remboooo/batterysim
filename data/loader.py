@@ -777,8 +777,24 @@ class DataLoader:
                     f"{gstart:%Y-%m-%d %H:%M} -> {gend:%Y-%m-%d %H:%M}"
                 )
         elif gaps:
-            for gstart, gend in gaps:
+            for gi, (gstart, gend) in enumerate(gaps):
                 gap_len = gend - gstart
+                is_trailing = gi == len(gaps) - 1 and gend >= end_date - timedelta(minutes=30)
+                # Tail-gaten: bij herhaalde runs niet opnieuw 1–2 uur bij HA ophalen.
+                if is_trailing and gap_len <= timedelta(hours=12):
+                    print(
+                        f"Cache: tail-gat overgeslagen ({data_type}, "
+                        f"{gap_len.total_seconds() / 60:.0f} min): "
+                        f"{gstart:%Y-%m-%d %H:%M} -> {gend:%Y-%m-%d %H:%M}"
+                    )
+                    continue
+                if gend >= now_utc - timedelta(hours=48) and gap_len <= timedelta(hours=6):
+                    print(
+                        f"Cache: recent tail-gat overgeslagen ({data_type}, "
+                        f"{gap_len.total_seconds() / 60:.0f} min): "
+                        f"{gstart:%Y-%m-%d %H:%M} -> {gend:%Y-%m-%d %H:%M}"
+                    )
+                    continue
                 if gap_len < timedelta(hours=1):
                     print(
                         f"Cache: recent gat overgeslagen ({data_type}, "

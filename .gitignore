@@ -1,6 +1,7 @@
 # Secrets — never commit real Home Assistant credentials or personal sensor IDs
 authconfig.py
 config.py
+thermal/rooms.py
 
 # Python
 __pycache__/

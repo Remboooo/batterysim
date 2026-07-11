@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from thermal.rooms_registry import get_thermal_rooms
+
 
 def _json_default(obj: Any) -> Any:
     if isinstance(obj, (datetime,)):
@@ -40,15 +42,18 @@ def build_validation_export(
     rooms = validation.get("rooms", {})
     diag = validation.get("diagnostics", {})
 
+    room_defs = get_thermal_rooms()
     room_export = {}
     for room_id, st in rooms.items():
         label = meta.get("room_labels", {}).get(room_id, room_id)
-        room_export[room_id] = {
+        entry = {
             "label": label,
             **{k: v for k, v in st.items() if k != "sim_temps"},
         }
-    control = validation.get("rooms_control", {})
-
+        notes = room_defs.get(room_id, {}).get("notes")
+        if notes:
+            entry["notes"] = notes
+        room_export[room_id] = entry
     export = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "days": days,
@@ -59,6 +64,9 @@ def build_validation_export(
             "total_steps": meta.get("total_steps"),
             "outdoor_temp_coverage": meta.get("outdoor_temp_coverage"),
             "temp_coverage": meta.get("temp_coverage"),
+            "min_temp_coverage": meta.get("min_temp_coverage"),
+            "overlap_period": meta.get("overlap_period"),
+            "data_quality": meta.get("data_quality"),
         },
         "verdict": validation.get("verdict"),
         "hvac": {
@@ -69,7 +77,6 @@ def build_validation_export(
             },
         },
         "rooms": room_export,
-        "rooms_control": control,
         "diagnostics": diag,
         "artifact_metrics": validation.get("artifact_metrics", {}),
     }

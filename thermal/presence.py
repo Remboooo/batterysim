@@ -9,7 +9,7 @@ import pandas as pd
 
 from settings import THERMAL_PRESENCE_HORIZON_HOURS, THERMAL_PRESENCE_THRESHOLD, time_step_hours
 from thermal.artifacts import save_presence_profile
-from thermal.rooms import get_thermal_rooms
+from thermal.rooms_registry import get_thermal_rooms
 
 
 def build_presence_profile(thermal_df: pd.DataFrame, rooms: Optional[Dict] = None) -> Dict:

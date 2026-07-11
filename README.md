@@ -120,8 +120,10 @@ Copy the two example files and fill in your own values. Both are gitignored.
 ```powershell
 copy authconfig.example.py authconfig.py   # Windows
 copy config.example.py config.py
+copy thermal\rooms.example.py thermal\rooms.py
 # cp authconfig.example.py authconfig.py   # macOS/Linux
 # cp config.example.py config.py
+# cp thermal/rooms.example.py thermal/rooms.py
 ```
 
 **`authconfig.py`** — Home Assistant URL and token:
@@ -136,6 +138,14 @@ Create the token in Home Assistant: *Profile → Security → Long-lived access 
 **`config.py`** — sensors, tariffs, and simulation settings. At minimum, set
 `GRID_IMPORT_SENSOR` and `GRID_EXPORT_SENSOR` to your own entity IDs. Configure
 PV and EV sensors only if you want them included (see table at the top).
+
+**`thermal/rooms.py`** — only needed for the warmtebatterij module: ClimaControl
+room entities, outdoor unit sensors, and buitentemp. Copy from
+`thermal/rooms.example.py`; field-by-field documentation lives in that file.
+
+For calibration and validation on a **new house**, follow
+[`thermal/SETUP.md`](thermal/SETUP.md) (multi-horizon forecast metrics, cache wipe,
+acceptance criteria).
 
 If either file is missing, `main.py` prints a short message and exits — see
 *First-time setup* in this README.
@@ -326,6 +336,7 @@ Overschotopslag path and documented in the report pseudocode. LP strategies
 ```
 main.py                  Entry point
 config.example.py        Template — copy to config.py (gitignored)
+thermal/rooms.example.py Template — copy to thermal/rooms.py (gitignored)
 hardware.py              Parse battery_options.csv into combinations
 battery_options.csv      Your candidate hardware (editable)
 authconfig.example.py    Template — copy to authconfig.py (gitignored)
@@ -340,7 +351,7 @@ consumption.py           Standalone helper: hourly consumption profile export
 docs/ARCHITECTURE.md     Design deep-dive and caveats
 ```
 
-Local files you create (never committed): `authconfig.py`, `config.py`.
+Local files you create (never committed): `authconfig.py`, `config.py`, `thermal/rooms.py`.
 
 ---
 

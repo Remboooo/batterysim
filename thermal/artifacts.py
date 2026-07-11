@@ -22,9 +22,22 @@ def _artifact_dir() -> Path:
     return d
 
 
+def _hash_payload(rooms: Dict[str, Any], outdoor_systems: Dict[str, Any]) -> Dict[str, Any]:
+    """Alleen HA-relevante velden — notes/filters wijzigen de cache-sleutel niet."""
+    slim_rooms = {
+        rid: {"entities": cfg.get("entities", {})}
+        for rid, cfg in rooms.items()
+    }
+    slim_outdoor = {
+        sid: {k: v for k, v in cfg.items() if k in ("power", "energy", "rooms")}
+        for sid, cfg in outdoor_systems.items()
+    }
+    return {"rooms": slim_rooms, "outdoor_systems": slim_outdoor}
+
+
 def config_hash(rooms: Dict[str, Any], outdoor_systems: Dict[str, Any]) -> str:
-    """Deterministische hash van ruimte-/sensorconfig."""
-    payload = json.dumps({"rooms": rooms, "outdoor_systems": outdoor_systems}, sort_keys=True)
+    """Deterministische hash van ruimte-/sensorconfig (HA-entities)."""
+    payload = json.dumps(_hash_payload(rooms, outdoor_systems), sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 

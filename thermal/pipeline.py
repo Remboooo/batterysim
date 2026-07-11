@@ -14,9 +14,10 @@ from data.loader import DataLoader
 from simulation.simulator import EnergySimulator
 from thermal.artifacts import config_hash, load_model, load_presence_profile
 from thermal.calibrate import calibrate_all
+from thermal.frame_enrich import attach_pv_to_thermal
 from thermal.loader import load_thermal_frame
 from thermal.profile import build_thermal_profiles
-from thermal.rooms import DEFAULT_OUTDOOR_SYSTEMS, get_thermal_rooms
+from thermal.rooms_registry import get_outdoor_systems, get_thermal_rooms
 from thermal.json_report import build_calibration_export, build_validation_export, write_json
 from thermal.validate import validate_thermal
 from thermal.validation_report import generate_validation_report
@@ -48,9 +49,9 @@ def run_calibrate(
 ) -> Dict:
     prepared = simulator.load_and_prepare_data(days)
     loader = simulator.data_loader
-    thermal_df = load_thermal_data(loader, prepared.index, days)
+    thermal_df = attach_pv_to_thermal(load_thermal_data(loader, prepared.index, days), prepared)
     rooms = get_thermal_rooms()
-    cfg_hash = config_hash(rooms, DEFAULT_OUTDOOR_SYSTEMS)
+    cfg_hash = config_hash(rooms, get_outdoor_systems())
     if not force:
         try:
             existing = load_model(require_hash=cfg_hash)
@@ -78,9 +79,9 @@ def run_validate(
 ) -> Tuple[Dict, Optional[Path], Optional[Path]]:
     prepared = simulator.load_and_prepare_data(days)
     loader = simulator.data_loader
-    thermal_df = load_thermal_data(loader, prepared.index, days)
+    thermal_df = attach_pv_to_thermal(load_thermal_data(loader, prepared.index, days), prepared)
     rooms = get_thermal_rooms()
-    cfg_hash = config_hash(rooms, DEFAULT_OUTDOOR_SYSTEMS)
+    cfg_hash = config_hash(rooms, get_outdoor_systems())
     artifact = load_model(require_hash=cfg_hash)
     validation = validate_thermal(thermal_df, artifact, prepared=prepared)
 
@@ -109,7 +110,7 @@ def prepare_with_thermal(
     prepared = simulator.load_and_prepare_data(days)
     thermal_df = load_thermal_data(simulator.data_loader, prepared.index, days)
     rooms = get_thermal_rooms()
-    artifact = load_model(require_hash=config_hash(rooms, DEFAULT_OUTDOOR_SYSTEMS))
+    artifact = load_model(require_hash=config_hash(rooms, get_outdoor_systems()))
     try:
         presence = load_presence_profile()
     except FileNotFoundError:
