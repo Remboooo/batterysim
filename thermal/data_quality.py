@@ -153,20 +153,3 @@ def build_coverage_report(
         "all_rooms_valid": mask_stats(all_mask),
         "rooms": rooms_report,
     }
-
-
-def overlap_valid_bounds(
-    thermal_df: pd.DataFrame,
-    room_ids: List[str],
-) -> Tuple[Optional[pd.Timestamp], Optional[pd.Timestamp]]:
-    """Eerste/laatste uur waar alle vereiste data voor de ruimte(s) beschikbaar is."""
-    if not room_ids:
-        mask = global_step_mask(thermal_df)
-    elif len(room_ids) == 1:
-        mask = room_step_mask(thermal_df, room_ids[0])
-    else:
-        mask = all_rooms_step_mask(thermal_df, room_ids)
-    if not mask.any():
-        return None, None
-    idx = mask[mask].index
-    return idx[0], idx[-1]

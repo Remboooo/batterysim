@@ -1,6 +1,7 @@
 # Secrets — never commit real Home Assistant credentials or personal sensor IDs
 authconfig.py
 config.py
+thermal/rooms.py
 
 # Python
 __pycache__/
@@ -17,6 +18,7 @@ data/cache/
 
 # Generated reports / scratch output
 simulatie_rapport_*.html
+thermal_*.html
 output/
 test_output*/
 test_*/

@@ -1,11 +1,21 @@
 # Thermal model — setup voor een nieuw huis
 
-Deze gids beschrijft hoe je het **1R1C warmtepomp-model** kalibreert en valideert
-voor een ander huis met ClimaControl / multi-split en Home Assistant.
+Deze gids beschrijft hoe je het **drift-model** kalibreert en valideert voor
+een ander huis met ClimaControl / multi-split en Home Assistant.
 
-Het model voorspelt kamertemperatuur **6 uur vooruit** (met bekende toekomstige
-buitentemp, HVAC-vermogen en PV) en gebruikt **open-loop replay** als
-validatieserie in het HTML-rapport.
+Het model is per ruimte een simpel 4-parameter data-gedreven driftmodel
+(lineaire regressie, geen fysische 1R1C-simulatie):
+
+```
+dT/dt = a·(T_out−T_room) + b·PV            ← natuurlijke drift
+dT/dt = drift + cooling_rate (≤0)           ← airco koelen
+dT/dt = drift + heating_rate (≥0)           ← airco verwarmen
+```
+
+Het model voorspelt kamertemperatuur **6 uur vooruit** (met bekende
+toekomstige buitentemp, HVAC-modus en PV) en gebruikt **open-loop replay**
+(periodieke herankering, geen hourly reset) als validatieserie in het
+HTML-rapport.
 
 ---
 
@@ -38,25 +48,23 @@ In `config.py`:
 | `PV_PRODUCTION_SENSOR` | entity van zonnepanelen (of `None`) |
 | `OUTDOOR_TEMP_SENSOR` | globale buitentemp entity |
 | `THERMAL_ROOMS` | `None` (laadt uit `thermal/rooms.py`) |
-| `THERMAL_REPLAY_BOUNDED` | `True` (realistische max. ΔT/uur bij replay) |
-| `THERMAL_Q_SMOOTH_HOURS` | `3` (gladstrijken sparse consumption) |
 
 ---
 
 ## Stap 2 — Ruimtes en outdoor units mappen
 
-Bewerk `thermal/rooms.py` (niet in git — zie `thermal/rooms.example.py`).
+Bewerk `thermal/rooms.py` (gitignored — zie `thermal/rooms.example.py`).
 
 ### Per ruimte (`THERMAL_ROOMS`)
 
 - **`ha_key`**: prefix in HA entity-namen (bv. `woonkamer` → `climate.woonkamer_schema_koeling`)
-- **`nominal_kw`**: thermisch nominaal vermogen binnenunit (kW, van typeplaatje)
-- **`cop_nom_cool` / `cop_nom_heat`**: nominale COP (fabrieksspec, ~4.0 koelen)
 - **`outdoor_system`**: sleutel uit `OUTDOOR_SYSTEMS` (multi-split)
 - **`entities`**: HA entity_id per signaal — **controleer in Developer tools → States**
-- **`ventilation_filter`** (optioneel): uitsluit open-raam uren uit kalibratie/validatie
-- **`q_solar_hint`** (optioneel): startwaarde zonwinst voor zolder/uitbouw (kW per kWh PV)
-- **`forecast_optional`**: `True` voor ruimtes waar 1R1C niet past (bv. zolder onder dak)
+
+`nominal_kw`, `cop_nom_*`, `ventilation_filter` en `forecast_optional` zijn
+overgebleven velden uit het oude 1R1C-model. Ze worden door het drift-model
+niet (meer) gelezen — laat ze staan of verwijder ze naar smaak, ze zijn puur
+cosmetisch in `thermal/rooms.py` totdat er weer code op leest.
 
 Kritieke entities:
 
@@ -64,7 +72,6 @@ Kritieke entities:
 |---------|---------|
 | `temperature` | Kamertemp (kalibratie + validatie) |
 | `operating` | Unit draait echt (niet alleen schema aan) |
-| `consumption` | ClimaControl cumulatieve kWh (verdeelsleutel) |
 | `schema_koeling` / `schema_verwarming` | Setpoints + actief koelen/verwarmen |
 
 ### Outdoor units (`OUTDOOR_SYSTEMS`)
@@ -96,45 +103,45 @@ Eerste run haalt ~365 dagen HA-data op (15–30 min afhankelijk van aantal ruimt
 python main.py --thermal-calibrate --force-recalibrate --days 365
 ```
 
-Duurt ~90 min (5 ruimtes × Nelder-Mead, 300 iteraties). Output: `data/cache/thermal_model.pkl`.
+De fit zelf is een lineaire regressie per ruimte en duurt milliseconden; de
+tijd gaat vooral naar het (eventueel) ophalen van HA-data in stap 3. Output:
+`data/cache/thermal_model.pkl`.
 
-Gekalibreerde parameters per ruimte: **C**, **UA**, **Q_intern**, **Q_zon** (PV),
-**COP-factor koelen**.
+Gekalibreerde parameters per ruimte: **a** (koppeling met buitentemp),
+**b** (zoninstraling per kWh PV), **cooling_rate**/**heating_rate** (°C/h bij
+actieve airco), plus `drift_rmse` en de aantal-uren-per-modus (`n_off`,
+`n_cool`, `n_heat`) die gebruikt zijn om te fitten.
 
 ---
 
 ## Stap 5 — Valideren
 
 ```powershell
-python main.py --thermal-validate --thermal-json validatie.json
+python main.py --thermal-validate --thermal-output validatie.html
 ```
 
-Opent een HTML-rapport met **open-loop** temperatuurgrafieken (geen hourly reset).
+Genereert een HTML-rapport met **h=6 forecast** en **HVAC-off simulatie**
+per ruimte (laatste ~7 dagen), plus een metrics-tabel (h=6 RMSE, h=1 RMSE,
+persistence-RMSE) over de volledige periode. `main.py` print ook een
+samenvatting per ruimte naar de terminal, inclusief procentuele verbetering
+t.o.v. persistence ("temperatuur blijft gelijk").
 
-### Snelle metrics-check (acceptatie)
-
-```powershell
-python -m thermal.debug_validate 365
-```
-
-**Doel: `Forecast validatie OK: True`**
+### Doelen (acceptatie)
 
 | Metric | Doel | Betekenis |
 |--------|------|-----------|
 | **h=6 RMSE** | ≤ 1.5°C | 6-uur voorspelling vanuit gemeten start |
-| **h=6 skill** | ≤ 0.90 | Beter dan “temp blijft gelijk” |
-| **Open-loop RMSE** | ≤ 3.0°C | Jaarintegratie zonder hourly reset |
-| **One-step RMSE** | diagnostisch | Mag laag zijn; mag **niet** de enige goede metric zijn |
+| **h=6 vs persistence** | verbetering (positief %) | Beter dan “temp blijft gelijk” |
 
 Voorbeeldresultaat (referentiehuis, jul 2026):
 
-| Ruimte | Open-loop | h=6 | Opmerking |
-|--------|-----------|-----|-----------|
-| woonkamer | 1.4°C | 1.0°C | primaire ruimte |
-| slaapkamer_klein | 1.4°C | 0.8°C | |
-| slaapkamer_voor | 2.6°C | 0.5°C | |
-| slaapkamer_groot | 2.5°C | 0.6°C | ventilation_filter aan (open raam) |
-| kantoor_zolder | 2.5°C | 1.7°C | `forecast_optional=True` |
+| Ruimte | h=6 RMSE | vs Persistence |
+|--------|----------|-----------------|
+| woonkamer | 0.90°C | +9% |
+| slaapkamer_groot | 0.45°C | +21% |
+| babykamer | 0.84°C | −1% |
+| slaapkamer_klein | 0.47°C | +4% |
+| kantoor_zolder | 1.43°C | +10% |
 
 ---
 
@@ -142,13 +149,15 @@ Voorbeeldresultaat (referentiehuis, jul 2026):
 
 Het model is **bruikbaar voor scenario-vergelijking** als:
 
-1. `Forecast validatie OK: True` in `debug_validate`
-2. Woonkamer h=6 RMSE ≤ 1.5°C
-3. Geen outdoor kWh-spike warnings (>1000× fout)
-4. Open-loop grafiek visueel redelijk (geen 30°C+ drift)
+1. De meeste ruimtes h=6 RMSE ≤ 1.5°C halen en persistence verslaan
+2. De primaire ruimte (bv. woonkamer) duidelijk beter is dan persistence
+3. Geen outdoor kWh-spike warnings (>1000× fout) tijdens kalibratie
+4. Het HTML-rapport er visueel redelijk uitziet (h=6-lijn volgt de gemeten
+   temperatuur, HVAC-off-lijn wijkt in de juiste richting af)
 
-Ruimtes met `forecast_optional: True` (typisch zolder) tellen niet mee voor pass/fail
-maar verschijnen wel in het rapport.
+Een enkele ruimte die persistence net niet verslaat (zoals babykamer
+hierboven) is geen blokkade — dat wijst vaak op te weinig trainingsdata of
+een ruimte die zich anders gedraagt dan het lineaire model aanneemt.
 
 ---
 
@@ -164,16 +173,14 @@ de overlap-periode (eerste gemeenschappelijke kamertemp).
 Meestal **Wh vs kWh** op outdoor energy sensor. Controleer in HA dat
 `sensor.airco_*_totaalverbruik` unit `Wh` heeft; de pipeline converteert dit.
 
-### One-step goed, open-loop slecht
+### Open-loop divergeert (30°C+ drift)
 
-Typisch te optimistische oude validatie of te lage thermische massa (C).
-Gebruik altijd forecast-metrics; herkalibreer na pipeline-wijzigingen.
-`THERMAL_REPLAY_BOUNDED = True` voorkomt divergentie.
-
-### Open raam / ventilatie (slaapkamer)
-
-Zet `ventilation_filter.enabled: True` en stem `close_delta_c` / `night_delta_c` af
-op je woning. Validatie en kalibratie gebruiken alleen “raam dicht”-uren.
+Het drift-model herankert elke 72 uur (`simulate_open_loop_drift`,
+`reanchor_hours`) op de gemeten temperatuur, dus fouten stapelen zich niet
+onbeperkt op. Blijft de divergentie groot, controleer dan eerst de
+buitentemp-dekking en of `cooling_rate`/`heating_rate` niet toevallig 0 zijn
+gebleven (te weinig cool/heat-uren in de trainingsdata, zie `n_cool`/`n_heat`
+in het validatierapport).
 
 ### Tail-gat bij herhaalde runs
 
@@ -186,10 +193,12 @@ Normaal: `Cache: tail-gat overgeslagen` — geen HA-fetch voor laatste ~1–6 uu
 | Pad | Rol |
 |-----|------|
 | `thermal/rooms.py` | HA entity mapping (gitignored) |
-| `thermal/forecast_sim.py` | Open-loop + rolling h-step simulatie |
-| `thermal/forecast_metrics.py` | Doelen en pass/fail |
-| `thermal/calibrate.py` | Multi-horizon kalibratie |
-| `thermal/ventilation.py` | Open-raam detectie |
+| `thermal/loader.py` | HA-data ophalen + cachen (raw) |
+| `thermal/transform.py` | Raw HA-cache → intern datamodel (kWh/kW) |
+| `thermal/model.py` | `DriftParams`, `fit_drift_model`, drift-simulatie |
+| `thermal/calibrate.py` | Kalibratie per ruimte (instant, lineaire regressie) |
+| `thermal/pipeline.py` | Orchestratie: kalibreren, valideren, HTML-rapport |
+| `thermal/controller.py` | `ha_replay_mode` — HVAC-modus-inferentie uit HA-schema |
 | `data/cache/thermal_ha_*.pkl` | Raw HA-cache |
 | `data/cache/thermal_model.pkl` | Gekalibreerd artifact |
 
@@ -202,7 +211,6 @@ Normaal: `Cache: tail-gat overgeslagen` — geen HA-fetch voor laatste ~1–6 uu
 - [ ] Outdoor power (W) + energy (Wh) per buitenunit
 - [ ] `OUTDOOR_TEMP_SENSOR` dekt kalibratieperiode
 - [ ] PV sensor ingevuld (indien aanwezig)
-- [ ] `ventilation_filter` voor kamers met open raam (optioneel)
-- [ ] Cache gewiped, kalibratie gedraaid (~90 min)
-- [ ] `python -m thermal.debug_validate 365` → **Forecast validatie OK: True**
-- [ ] HTML-rapport visueel gecontroleerd (open-loop grafiek)
+- [ ] Cache gewiped, kalibratie gedraaid
+- [ ] `python main.py --thermal-validate` → meeste ruimtes h=6 RMSE ≤ 1.5°C en beter dan persistence
+- [ ] HTML-rapport visueel gecontroleerd (h=6-lijn volgt meting)

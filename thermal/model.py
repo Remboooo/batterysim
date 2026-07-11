@@ -1,114 +1,202 @@
-"""Thermisch model en warmtepomp-COP voor per-ruimte simulatie."""
+"""Drift-model per ruimte: simpel, data-gedreven, verslaat persistence.
+
+Model (geen constante term — fysisch: bij T_room=T_out en PV=0 is drift nul):
+    dT/dt = a·(T_out − T_room) + b·PV              (natuurlijke drift)
+    dT/dt = drift + cooling_rate                    (airco koelen, ≤0)
+    dT/dt = drift + heating_rate                    (airco verwarmen, ≥0)
+
+Parameters worden gefit met lineaire regressie op HVAC-off periodes.
+Cooling/heating rates worden geforceerd op het juiste teken.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import numpy as np
+import pandas as pd
 
 
 @dataclass
-class RoomParams:
-    """Gekalibreerde parameters per ruimte."""
-    c_kwh_per_k: float
-    ua_kw_per_k: float
-    q_internal_kw: float = 0.0
-    q_solar_kw_per_kwh_pv: float = 0.0  # extra warmtegain per kWh PV-opwek (zon)
-    cop_factor_cool: float = 1.0
-    cop_factor_heat: float = 1.0
-    nominal_kw: float = 2.0  # thermisch nominaal vermogen (kW), niet elektrisch
-    cop_nom_cool: float = 4.0
-    cop_nom_heat: float = 4.0
+class DriftParams:
+    """Gekalibreerde drift-parameters per ruimte."""
+    a: float  # koppeling met buitentemperatuur (1/h)
+    b: float  # zoninstraling (K per kWh PV)
+    
+    cooling_rate: float = 0.0   # temperatuurdaling per uur bij koelen (≤0)
+    heating_rate: float = 0.0   # temperatuurstijging per uur bij verwarmen (≥0)
+    
+    drift_rmse: float = 0.0
+    n_off: int = 0
+    n_cool: int = 0
+    n_heat: int = 0
 
 
-def thermal_output_kw(mode: str, params: RoomParams, *, frac: float = 1.0) -> float:
-    """Thermisch HVAC-vermogen (kW); koelen is negatief."""
-    if mode == "cool":
-        return -params.nominal_kw * frac
-    if mode == "heat":
-        return params.nominal_kw * frac
-    return 0.0
-
-
-def electrical_kw(mode: str, t_out: float, params: RoomParams, *, frac: float = 1.0) -> float:
-    """Elektrisch vermogen (kW) bij thermisch nominaal vermogen."""
-    if mode == "off":
-        return 0.0
-    q = abs(thermal_output_kw(mode, params, frac=frac))
-    if mode == "cool":
-        return q / max(cop_cool(t_out, params), 0.1)
-    if mode == "heat":
-        return q / max(cop_heat(t_out, params), 0.1)
-    return 0.0
-
-
-def cop_cool(t_out: float, params: RoomParams) -> float:
-    """Eenvoudige COP-curve koelen (nominaal bij 35°C buiten)."""
-    t_out = float(t_out) if np.isfinite(t_out) else 20.0
-    base = params.cop_nom_cool * params.cop_factor_cool
-    return max(1.5, base * (1.0 + 0.02 * (35.0 - t_out)))
-
-
-def cop_heat(t_out: float, params: RoomParams) -> float:
-    """Eenvoudige COP-curve verwarmen (nominaal bij 7°C buiten)."""
-    t_out = float(t_out) if np.isfinite(t_out) else 7.0
-    base = params.cop_nom_heat * params.cop_factor_heat
-    return max(1.5, base * (1.0 + 0.03 * (7.0 - t_out)))
-
-
-def thermal_step(
-    t_room: float,
-    t_out: float,
-    q_hvac_kw: float,
-    params: RoomParams,
-    dt_h: float,
-) -> float:
-    """1R1C discrete stap: C dT/dt = Q_hvac + Q_int - UA (T - T_out)."""
-    if not np.isfinite(t_room):
-        t_room = t_out if np.isfinite(t_out) else 20.0
-    if not np.isfinite(t_out):
-        t_out = t_room
-    loss = params.ua_kw_per_k * (t_room - t_out)
-    d_t = (q_hvac_kw + params.q_internal_kw - loss) * dt_h / max(params.c_kwh_per_k, 1e-6)
-    t_next = t_room + d_t
-    if not np.isfinite(t_next):
-        return t_room
-    return t_next
-
-
-def power_to_thermal_kw(p_elec_kw: float, mode: str, t_out: float, params: RoomParams) -> float:
-    """Elektrisch vermogen → thermisch (kW). Koelen: Q negatief."""
-    if p_elec_kw <= 0 or mode == "off":
-        return 0.0
-    if mode == "cool":
-        return -p_elec_kw * cop_cool(t_out, params)
-    if mode == "heat":
-        return p_elec_kw * cop_heat(t_out, params)
-    return 0.0
-
-
-def elec_from_thermal_kw(q_kw: float, mode: str, t_out: float, params: RoomParams) -> float:
-    """Thermisch vermogen → elektrisch (kW)."""
-    if abs(q_kw) < 1e-9 or mode == "off":
-        return 0.0
-    if mode == "cool" and q_kw < 0:
-        return abs(q_kw) / max(cop_cool(t_out, params), 0.1)
-    if mode == "heat" and q_kw > 0:
-        return q_kw / max(cop_heat(t_out, params), 0.1)
-    return 0.0
-
-
-def params_from_artifact(room_id: str, artifact: Dict) -> RoomParams:
-    r = artifact["rooms"][room_id]
-    return RoomParams(
-        c_kwh_per_k=float(r["c_kwh_per_k"]),
-        ua_kw_per_k=float(r["ua_kw_per_k"]),
-        q_internal_kw=float(r.get("q_internal_kw", 0.0)),
-        q_solar_kw_per_kwh_pv=float(r.get("q_solar_kw_per_kwh_pv", 0.0)),
-        cop_factor_cool=float(r.get("cop_factor_cool", 1.0)),
-        cop_factor_heat=float(r.get("cop_factor_heat", 1.0)),
-        nominal_kw=float(r.get("nominal_kw", 2.0)),
-        cop_nom_cool=float(r.get("cop_nom_cool", 4.0)),
-        cop_nom_heat=float(r.get("cop_nom_heat", 4.0)),
+def fit_drift_model(
+    thermal_df: pd.DataFrame,
+    room_id: str,
+) -> Optional[DriftParams]:
+    """Fit drift + HVAC-effect op historische data."""
+    meas = thermal_df.get(f"{room_id}_temp")
+    t_out = thermal_df.get("outdoor_temp")
+    pv = pd.to_numeric(
+        thermal_df.get("pv_production", pd.Series(0, index=thermal_df.index)),
+        errors="coerce",
+    ).fillna(0.0)
+    
+    if meas is None or t_out is None or len(meas) < 48:
+        return None
+    
+    dT = meas.diff().shift(-1)
+    t_diff = t_out - meas
+    
+    from thermal.controller import ha_replay_mode
+    modes = np.array([ha_replay_mode(thermal_df.iloc[i], room_id) for i in range(len(thermal_df))])
+    
+    # --- Drift fit op HVAC-off periodes (alleen a·(Tout−Troom) + b·PV, geen constante) ---
+    off_mask = (
+        (modes == "off")
+        & dT.notna().to_numpy()
+        & t_diff.notna().to_numpy()
+        & np.isfinite(t_diff.to_numpy())
     )
+    
+    if off_mask.sum() < 48:
+        return None
+    
+    X = np.column_stack([
+        t_diff[off_mask].to_numpy(),
+        pv[off_mask].to_numpy(),
+    ])
+    y = dT[off_mask].to_numpy()
+    coeffs, residuals, rank, singular = np.linalg.lstsq(X, y, rcond=None)
+    y_pred = X @ coeffs
+    drift_rmse = float(np.sqrt(np.mean((y - y_pred) ** 2)))
+    
+    # --- Koel-effect (geforceerd ≤ 0) ---
+    cool_mask = (
+        (modes == "cool")
+        & dT.notna().to_numpy()
+        & t_diff.notna().to_numpy()
+    )
+    cooling_rate = 0.0
+    n_cool = int(cool_mask.sum())
+    if n_cool > 24:
+        Xc = np.column_stack([
+            t_diff[cool_mask].to_numpy(),
+            pv[cool_mask].to_numpy(),
+        ])
+        drift_c = Xc @ coeffs
+        actual_c = dT[cool_mask].to_numpy()
+        raw = float(np.mean(actual_c - drift_c))
+        cooling_rate = min(0.0, raw)  # forceer ≤ 0
+    
+    # --- Verwarmings-effect (geforceerd ≥ 0) ---
+    heat_mask = (
+        (modes == "heat")
+        & dT.notna().to_numpy()
+        & t_diff.notna().to_numpy()
+    )
+    heating_rate = 0.0
+    n_heat = int(heat_mask.sum())
+    if n_heat > 24:
+        Xh = np.column_stack([
+            t_diff[heat_mask].to_numpy(),
+            pv[heat_mask].to_numpy(),
+        ])
+        drift_h = Xh @ coeffs
+        actual_h = dT[heat_mask].to_numpy()
+        raw = float(np.mean(actual_h - drift_h))
+        heating_rate = max(0.0, raw)  # forceer ≥ 0
+    
+    return DriftParams(
+        a=float(coeffs[0]),
+        b=float(coeffs[1]),
+        cooling_rate=cooling_rate,
+        heating_rate=heating_rate,
+        drift_rmse=drift_rmse,
+        n_off=int(off_mask.sum()),
+        n_cool=n_cool,
+        n_heat=n_heat,
+    )
+
+
+def _drift_per_hour(t_room: float, t_out: float, pv_kwh: float, params: DriftParams) -> float:
+    """Bereken natuurlijke drift (°C/h) — geen constante term."""
+    return params.a * (t_out - t_room) + params.b * pv_kwh
+
+
+def simulate_drift(
+    t_start: float,
+    t_out_series: np.ndarray,
+    pv_series: np.ndarray,
+    hvac_modes: np.ndarray,
+    params: DriftParams,
+    dt_h: float = 1.0,
+) -> np.ndarray:
+    """Simuleer temperatuurverloop met drift-model."""
+    n = len(t_out_series)
+    temps = np.full(n, np.nan)
+    t = t_start
+    
+    for i in range(n):
+        if not np.isfinite(t_out_series[i]):
+            continue
+        
+        drift = dt_h * _drift_per_hour(t, t_out_series[i], pv_series[i], params)
+        
+        mode = hvac_modes[i] if i < len(hvac_modes) else "off"
+        if mode == "cool":
+            drift += dt_h * params.cooling_rate
+        elif mode == "heat":
+            drift += dt_h * params.heating_rate
+        
+        t += drift
+        temps[i] = t
+    
+    return temps
+
+
+def simulate_open_loop_drift(
+    thermal_df: pd.DataFrame,
+    room_id: str,
+    params: DriftParams,
+    *,
+    hvac_off: bool = False,
+    reanchor_hours: int = 72,
+) -> np.ndarray:
+    """Open-loop simulatie met periodieke herankering."""
+    from thermal.controller import ha_replay_mode
+    
+    n = len(thermal_df)
+    t_out = thermal_df["outdoor_temp"].to_numpy(dtype=float)
+    pv = pd.to_numeric(
+        thermal_df.get("pv_production", pd.Series(0, index=thermal_df.index)),
+        errors="coerce",
+    ).fillna(0.0).to_numpy()
+    meas = thermal_df.get(f"{room_id}_temp")
+    meas_arr = meas.to_numpy(dtype=float) if meas is not None else np.full(n, np.nan)
+    
+    modes = np.array(["off"] * n) if hvac_off else np.array([
+        ha_replay_mode(thermal_df.iloc[i], room_id) for i in range(n)
+    ])
+    
+    temps = np.full(n, np.nan)
+    i = 0
+    
+    while i < n:
+        while i < n and not (np.isfinite(t_out[i]) and np.isfinite(meas_arr[i])):
+            i += 1
+        if i >= n:
+            break
+        
+        end = min(i + reanchor_hours, n)
+        seg = simulate_drift(float(meas_arr[i]), t_out[i:end], pv[i:end], modes[i:end], params)
+        for j in range(len(seg)):
+            if np.isfinite(seg[j]):
+                temps[i + j] = seg[j]
+        
+        i = end
+    
+    return temps

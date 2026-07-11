@@ -103,10 +103,6 @@ def parse_arguments():
                         help="Forceer herkalibratie ook als artifact bestaat")
     parser.add_argument("--thermal-output", type=str, default=None,
                         help="Pad voor thermal validatierapport")
-    parser.add_argument("--thermal-json", type=str, default=None,
-                        help="Pad voor machine-leesbare thermal JSON (validatie/kalibratie)")
-    parser.add_argument("--thermal-no-html", action="store_true",
-                        help="Geen HTML-validatierapport (alleen JSON als --thermal-json gezet)")
     return parser.parse_args()
 
 
@@ -171,45 +167,27 @@ def main():
         if args.thermal_calibrate:
             from thermal.pipeline import run_calibrate
             days = args.days
-            artifact = run_calibrate(
-                simulator, days, force=args.force_recalibrate, json_path=args.thermal_json)
+            artifact = run_calibrate(simulator, days, force=args.force_recalibrate)
             path = artifact.get("config_hash", "?")
-            print(f"\nThermal model gekalibreerd (hash {path}).")
+            print(f"\nDrift-model gekalibreerd (hash {path}).")
             print("Volgende stap: python main.py --thermal-validate")
-            if args.thermal_validate:
-                from thermal.pipeline import run_validate
-                _, vpath, jpath = run_validate(
-                    simulator, days, output_path=args.thermal_output,
-                    json_path=args.thermal_json, write_html=not args.thermal_no_html,
-                    open_browser=not args.no_open)
-                if vpath:
-                    print(f"Validatierapport: {vpath}")
-                if jpath:
-                    print(f"Validatie-JSON: {jpath}")
-            elif args.thermal_json:
-                print(f"Kalibratie-JSON: {args.thermal_json}")
             return
 
         if args.thermal_validate:
             from thermal.pipeline import run_validate
             days = args.days
-            validation, vpath, jpath = run_validate(
-                simulator, days, output_path=args.thermal_output,
-                json_path=args.thermal_json, write_html=not args.thermal_no_html,
-                open_browser=not args.no_open)
+            validation, vpath = run_validate(
+                simulator, days, output_path=args.thermal_output)
             if vpath:
                 print(f"\nValidatierapport: {vpath}")
-            if jpath:
-                print(f"Validatie-JSON: {jpath}")
-            hvac = validation.get("hvac", {})
-            print(
-                f"HVAC fysica: {hvac.get('physics_kwh', 0):.0f} kWh "
-                f"({hvac.get('physics_error_pct', 0):+.1f}% vs gemeten) | "
-                f"HA-replay: {hvac.get('ha_replay_kwh', 0):.0f} kWh "
-                f"({hvac.get('ha_replay_error_pct', 0):+.1f}%)"
-            )
-            if not args.thermal:
-                return
+            for rid, m in validation.get("rooms", {}).items():
+                h6 = m.get("h6_rmse", "?")
+                pers = m.get("persistence_h6_rmse", "?")
+                imp = ""
+                if isinstance(h6, float) and isinstance(pers, float) and pers > 0:
+                    imp = f" ({(1-h6/pers)*100:+.0f}% vs persistence)"
+                print(f"  {rid}: h6={h6:.2f}°C{imp}")
+            return
 
         use_thermal = args.thermal or has_thermal_battery()
         ranking_df, detail = run_optimization(simulator, args.days, thermal=use_thermal)

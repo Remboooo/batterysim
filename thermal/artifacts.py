@@ -13,7 +13,6 @@ from settings import CACHE_DIR
 
 ARTIFACT_VERSION = 1
 MODEL_FILENAME = "thermal_model.pkl"
-PRESENCE_FILENAME = "thermal_presence_profile.pkl"
 
 
 def _artifact_dir() -> Path:
@@ -45,10 +44,6 @@ def model_path() -> Path:
     return _artifact_dir() / MODEL_FILENAME
 
 
-def presence_path() -> Path:
-    return _artifact_dir() / PRESENCE_FILENAME
-
-
 def save_model(artifact: Dict[str, Any]) -> Path:
     path = model_path()
     artifact = dict(artifact)
@@ -75,20 +70,3 @@ def load_model(*, require_hash: Optional[str] = None, force: bool = False) -> Di
                 "Draai opnieuw: python main.py --thermal-calibrate --force-recalibrate"
             )
     return artifact
-
-
-def save_presence_profile(profile: Dict[str, Any]) -> Path:
-    path = presence_path()
-    with open(path, "wb") as f:
-        pickle.dump(profile, f)
-    return path
-
-
-def load_presence_profile() -> Dict[str, Any]:
-    path = presence_path()
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Geen presence-profiel op {path}. Draai eerst: python main.py --thermal-calibrate"
-        )
-    with open(path, "rb") as f:
-        return pickle.load(f)
