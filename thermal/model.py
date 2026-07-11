@@ -13,6 +13,8 @@ class RoomParams:
     """Gekalibreerde parameters per ruimte."""
     c_kwh_per_k: float
     ua_kw_per_k: float
+    q_internal_kw: float = 0.0
+    q_solar_kw_per_kwh_pv: float = 0.0  # extra warmtegain per kWh PV-opwek (zon)
     cop_factor_cool: float = 1.0
     cop_factor_heat: float = 1.0
     nominal_kw: float = 2.0  # thermisch nominaal vermogen (kW), niet elektrisch
@@ -62,13 +64,13 @@ def thermal_step(
     params: RoomParams,
     dt_h: float,
 ) -> float:
-    """1R1C discrete stap: C dT/dt = Q_hvac - UA (T - T_out)."""
+    """1R1C discrete stap: C dT/dt = Q_hvac + Q_int - UA (T - T_out)."""
     if not np.isfinite(t_room):
         t_room = t_out if np.isfinite(t_out) else 20.0
     if not np.isfinite(t_out):
         t_out = t_room
     loss = params.ua_kw_per_k * (t_room - t_out)
-    d_t = (q_hvac_kw - loss) * dt_h / max(params.c_kwh_per_k, 1e-6)
+    d_t = (q_hvac_kw + params.q_internal_kw - loss) * dt_h / max(params.c_kwh_per_k, 1e-6)
     t_next = t_room + d_t
     if not np.isfinite(t_next):
         return t_room
@@ -102,6 +104,8 @@ def params_from_artifact(room_id: str, artifact: Dict) -> RoomParams:
     return RoomParams(
         c_kwh_per_k=float(r["c_kwh_per_k"]),
         ua_kw_per_k=float(r["ua_kw_per_k"]),
+        q_internal_kw=float(r.get("q_internal_kw", 0.0)),
+        q_solar_kw_per_kwh_pv=float(r.get("q_solar_kw_per_kwh_pv", 0.0)),
         cop_factor_cool=float(r.get("cop_factor_cool", 1.0)),
         cop_factor_heat=float(r.get("cop_factor_heat", 1.0)),
         nominal_kw=float(r.get("nominal_kw", 2.0)),

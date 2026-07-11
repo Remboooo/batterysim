@@ -7,14 +7,29 @@ from typing import Dict, Optional
 import numpy as np
 import pandas as pd
 
-from thermal.controller import gates_open, simulate_room_replay, simulate_room_series
+from settings import THERMAL_FORECAST_ANCHOR_STRIDE, THERMAL_Q_SMOOTH_HOURS
+from thermal.controller import gates_open, simulate_room_replay
+from thermal.forecast_metrics import score_forecast_validation
+from thermal.forecast_sim import room_forecast_metrics
+from thermal.frame_enrich import attach_pv_to_thermal
 from thermal.model import params_from_artifact
+from thermal.columns import hvac_power_kw
 from thermal.profile import measured_hvac_kwh, physics_hvac_modes, simulate_hvac_kwh
-from thermal.rooms import get_thermal_rooms
+from thermal.data_quality import build_coverage_report, global_step_mask, mask_stats as dq_mask_stats
+from thermal.rooms_registry import get_thermal_rooms
+from thermal.sim_state import overlap_period_bounds, room_eval_mask, room_temp_coverage
+from thermal.ventilation import closed_window_mask, mask_stats, ventilation_mask
 
 
-def _metrics_pair(sim: np.ndarray, meas: np.ndarray) -> Dict:
+def _metrics_pair(
+    sim: np.ndarray,
+    meas: np.ndarray,
+    *,
+    eval_mask: Optional[np.ndarray] = None,
+) -> Dict:
     mask = np.isfinite(sim) & np.isfinite(meas)
+    if eval_mask is not None:
+        mask = mask & eval_mask
     if not mask.any():
         return {"rmse": None, "mae": None, "bias": None, "max_err": None, "n": 0}
     diff = sim[mask] - meas[mask]
@@ -34,10 +49,8 @@ def _error_pct(sim_kwh: float, meas_kwh: float) -> Optional[float]:
 
 
 def _valid_mask(thermal_df: pd.DataFrame) -> pd.Series:
-    """Uren met bruikbare buitentemp (simulatie mogelijk)."""
-    if "outdoor_temp" not in thermal_df.columns:
-        return pd.Series(False, index=thermal_df.index)
-    return thermal_df["outdoor_temp"].notna()
+    """Uren met bruikbare buitentemp (vereist voor elke ruimte)."""
+    return global_step_mask(thermal_df)
 
 
 def _room_diagnostics(
@@ -63,20 +76,55 @@ def _room_diagnostics(
     }
 
 
-def _verdict(rmse_vals: list, physics_err: Optional[float]) -> Dict:
-    finite_rmse = [v for v in rmse_vals if v is not None]
+def _verdict(
+    room_stats: Dict[str, Dict],
+    physics_err: Optional[float],
+    forecast_score: Optional[Dict] = None,
+    *,
+    primary_room: str = "woonkamer",
+) -> Dict:
+    finite_rmse = [st.get("rmse") for st in room_stats.values() if st.get("rmse") is not None]
     avg_rmse = sum(finite_rmse) / len(finite_rmse) if finite_rmse else None
-    bad_rmse = sum(1 for v in finite_rmse if v is not None and v > 2.5)
-    if bad_rmse >= 2 or (avg_rmse is not None and avg_rmse > 2.5):
+    median_rmse = float(np.median(finite_rmse)) if finite_rmse else None
+    primary_rmse = room_stats.get(primary_room, {}).get("rmse")
+    physics_ok = physics_err is not None and abs(physics_err) < 25
+
+    h6_primary = None
+    if forecast_score and forecast_score.get("rooms"):
+        for rs in forecast_score["rooms"]:
+            if rs.get("room_id") == primary_room:
+                h6_primary = (rs.get("horizon_rmse") or {}).get(6)
+                break
+
+    forecast_ok = forecast_score.get("ok") if forecast_score else None
+    primary_ol_ok = primary_rmse is not None and primary_rmse <= 2.5
+    h6_ok = h6_primary is not None and h6_primary <= 1.5
+
+    if forecast_ok and physics_ok:
+        level = "good"
+        text = "Open-loop + 6u-voorspelling redelijk — geschikt voor scenario-vergelijking"
+    elif forecast_ok is False:
         level = "bad"
-        text = "Temperatuur twijfelachtig — herkalibreren of entity-mapping checken"
-    elif avg_rmse is not None and avg_rmse <= 1.5 and physics_err is not None and abs(physics_err) < 35:
+        text = "Forecast-metrics falen — model voorspelt onvoldoende vooruit (zie h=6 / open-loop)"
+    elif primary_ol_ok and h6_ok and physics_ok:
         level = "good"
         text = "Redelijk — geschikt als basis voor scenario-vergelijking"
+    elif median_rmse is not None and median_rmse > 4.0:
+        level = "bad"
+        text = "Temperatuur twijfelachtig — herkalibreren of entity-mapping checken"
     else:
         level = "warn"
-        text = "Gemengd — check diagnostics en data-dekking (outdoor_temp)"
-    return {"level": level, "text": text, "avg_rmse_c": avg_rmse, "physics_hvac_error_pct": physics_err}
+        text = "Gemengd — check forecast-metrics per ruimte"
+    return {
+        "level": level,
+        "text": text,
+        "avg_rmse_c": avg_rmse,
+        "median_rmse_c": median_rmse,
+        "primary_rmse_c": primary_rmse,
+        "primary_h6_rmse_c": h6_primary,
+        "physics_hvac_error_pct": physics_err,
+        "forecast_ok": forecast_ok,
+    }
 
 
 def validate_thermal(
@@ -85,41 +133,68 @@ def validate_thermal(
     *,
     prepared: Optional[pd.DataFrame] = None,
 ) -> Dict:
-    """Bereken validatiestatistieken (replay-fysica + bandmodel)."""
+    """Bereken validatiestatistieken (open-loop replay + multi-horizon forecast)."""
     rooms = get_thermal_rooms()
-    valid = _valid_mask(thermal_df)
-    eval_df = thermal_df.loc[valid] if valid.any() else thermal_df
-    eval_prep = prepared.loc[valid] if prepared is not None and valid.any() else prepared
+    room_labels = {rid: cfg.get("label", rid) for rid, cfg in rooms.items()}
+    eval_df = attach_pv_to_thermal(thermal_df, prepared)
+    eval_prep = prepared
+    global_valid = global_step_mask(thermal_df)
 
     room_stats: Dict[str, Dict] = {}
-    control_stats: Dict[str, Dict] = {}
+    forecast_by_room: Dict[str, Dict] = {}
     sim_temps: Dict[str, pd.Series] = {}
     diagnostics: Dict[str, Dict] = {}
     hvac_modes = physics_hvac_modes(eval_df, artifact, prepared=eval_prep)
 
-    for room_id, room_cfg in rooms.items():
+    for room_id in rooms:
         params = params_from_artifact(room_id, artifact)
-        t_replay, mode_replay = simulate_room_replay(
+        room_cfg = rooms[room_id]
+        t_sim, mode_sim = simulate_room_replay(
             eval_df, room_id, params, room_cfg, rooms=rooms,
+            smooth_q_hours=THERMAL_Q_SMOOTH_HOURS,
         )
-        t_ctrl, _ = simulate_room_series(
-            eval_df, room_id, params, strategy="baseline", prepared=eval_prep,
+        sim_temps[room_id] = t_sim
+        forecast_by_room[room_id] = room_forecast_metrics(
+            eval_df, room_id, params, room_cfg, rooms,
+            anchor_stride=THERMAL_FORECAST_ANCHOR_STRIDE,
+            smooth_q_hours=THERMAL_Q_SMOOTH_HOURS,
         )
-        sim_temps[room_id] = t_replay
         meas = eval_df.get(f"{room_id}_temp")
+        closed = closed_window_mask(eval_df, room_id, room_cfg)
+        vent = ventilation_mask(eval_df, room_id, room_cfg)
         if meas is not None:
-            room_stats[room_id] = _metrics_pair(t_replay.to_numpy(), meas.to_numpy())
-            control_stats[room_id] = _metrics_pair(t_ctrl.to_numpy(), meas.to_numpy())
+            eval_mask = room_eval_mask(eval_df, room_id).to_numpy()
+            stats = _metrics_pair(
+                t_sim.to_numpy(), meas.to_numpy(),
+                eval_mask=eval_mask & closed.to_numpy(),
+            )
+            valid_steps = dq_mask_stats(room_eval_mask(eval_df, room_id))
+            stats["n_total"] = int(valid_steps["n"])
+            stats["ignored_steps"] = int(valid_steps["ignored"])
+            stats["valid_step_frac"] = valid_steps["frac"]
+            stats["closed_window_frac"] = mask_stats(closed)["frac"]
+            stats["ventilation_frac"] = mask_stats(vent)["frac"]
+            fc = forecast_by_room[room_id]
+            stats["one_step_rmse"] = fc.get("one_step_rmse")
+            stats["h6_rmse"] = (fc.get("horizons") or {}).get("6", {}).get("rmse")
+            stats["h6_skill"] = (fc.get("horizons") or {}).get("6", {}).get("skill_vs_persistence")
+            stats["forecast_lag_h"] = (fc.get("lag") or {}).get("best_lag_h")
+            room_stats[room_id] = stats
         else:
             room_stats[room_id] = {"rmse": None}
-            control_stats[room_id] = {"rmse": None}
-        diagnostics[room_id] = _room_diagnostics(eval_df, room_id, mode_replay)
+        diag = _room_diagnostics(eval_df, room_id, hvac_modes[room_id])
+        vf = room_cfg.get("ventilation_filter") or {}
+        if vf.get("enabled"):
+            diag["ventilation_excluded_frac"] = mask_stats(vent)["frac"]
+            diag["closed_window_eval_frac"] = mask_stats(closed)["frac"]
+        diagnostics[room_id] = diag
 
     outdoor_on_frac = None
-    if "hvac_power_achter" in eval_df.columns or "hvac_power_voor" in eval_df.columns:
-        pachter = eval_df.get("hvac_power_achter", pd.Series(0, index=eval_df.index)).fillna(0)
-        pvoor = eval_df.get("hvac_power_voor", pd.Series(0, index=eval_df.index)).fillna(0)
-        outdoor_on_frac = float(((pachter + pvoor) > 50).mean())
+    power_cols = [hvac_power_kw("achter"), hvac_power_kw("voor")]
+    if any(c in eval_df.columns for c in power_cols):
+        pachter = eval_df.get(hvac_power_kw("achter"), pd.Series(0, index=eval_df.index)).fillna(0)
+        pvoor = eval_df.get(hvac_power_kw("voor"), pd.Series(0, index=eval_df.index)).fillna(0)
+        outdoor_on_frac = float(((pachter + pvoor) > 0.05).mean())
 
     hvac_meas = measured_hvac_kwh(eval_df, artifact.get("outdoor_systems"))
     meas_total = float(hvac_meas.sum())
@@ -154,20 +229,51 @@ def validate_thermal(
         period_end = pd.Timestamp(t1).strftime("%d-%m-%Y %H:%M")
         period_steps = len(eval_df)
 
-    rmse_vals = [st.get("rmse") for st in room_stats.values()]
-    verdict = _verdict(rmse_vals, physics_err)
+    forecast_score_obj = score_forecast_validation(forecast_by_room)
+    forecast_score = {
+        "ok": forecast_score_obj.ok,
+        "issues": forecast_score_obj.issues,
+        "rooms": [
+            {
+                "room_id": r.room_id,
+                "open_loop_rmse": r.open_loop_rmse,
+                "one_step_rmse": r.one_step_rmse,
+                "horizon_rmse": r.horizon_rmse,
+                "horizon_skill": r.horizon_skill,
+                "best_lag_h": r.best_lag_h,
+                "issues": r.issues,
+            }
+            for r in forecast_score_obj.rooms
+        ],
+    }
+
+    verdict = _verdict(room_stats, physics_err, forecast_score)
 
     temp_cov = {}
     for room_id in rooms:
         col = f"{room_id}_temp"
         if col in thermal_df.columns:
-            temp_cov[room_id] = float(thermal_df[col].notna().mean())
+            temp_cov[room_id] = room_temp_coverage(thermal_df, room_id)
+
+    overlap_start, overlap_end = overlap_period_bounds(thermal_df, list(rooms.keys()))
+    overlap_meta = {}
+    if overlap_start is not None:
+        overlap_meta = {
+            "start": pd.Timestamp(overlap_start).strftime("%d-%m-%Y %H:%M"),
+            "end": pd.Timestamp(overlap_end).strftime("%d-%m-%Y %H:%M") if overlap_end else None,
+        }
+    min_temp_cov = min(temp_cov.values()) if temp_cov else None
+
+    data_quality = build_coverage_report(
+        thermal_df, list(rooms.keys()), room_labels=room_labels,
+    )
 
     return {
         "rooms": room_stats,
-        "rooms_control": control_stats,
         "hvac": hvac_stats,
         "sim_temps": sim_temps,
+        "forecast": forecast_by_room,
+        "forecast_score": forecast_score,
         "artifact_metrics": artifact.get("metrics", {}),
         "diagnostics": {
             **diagnostics,
@@ -179,9 +285,12 @@ def validate_thermal(
             "period_end": period_end,
             "period_steps": period_steps,
             "total_steps": len(thermal_df),
-            "outdoor_temp_coverage": float(valid.mean()) if len(valid) else 0.0,
+            "outdoor_temp_coverage": float(global_valid.mean()) if len(global_valid) else 0.0,
             "temp_coverage": temp_cov,
-            "room_labels": {rid: cfg.get("label", rid) for rid, cfg in rooms.items()},
-            "temperature_model": "ha_replay",
+            "min_temp_coverage": min_temp_cov,
+            "overlap_period": overlap_meta,
+            "data_quality": data_quality,
+            "room_labels": room_labels,
+            "temperature_model": "open_loop_measured_q_pv",
         },
     }

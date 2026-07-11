@@ -1,37 +1,12 @@
-"""Ruimte- en outdoor-systeemdefinities voor de warmtebatterij-module."""
+"""Ruimteconfig warmtebatterij — pas aan naar je eigen HA-setup (zie rooms.example.py)."""
 
 from __future__ import annotations
 
-from copy import deepcopy
-from typing import Any, Dict, List
+from typing import Any, Dict
 
+from thermal.room_entities import room_key
 
-def _cc(room: str) -> str:
-    return f"climacontrol_{room}"
-
-
-def _room_key(ha_key: str) -> Dict[str, str]:
-    """Standaard entity-mapping voor een ruimte (ClimaControl + HA-schema)."""
-    cc = _cc(ha_key)
-    return {
-        "schema_koeling": f"climate.{ha_key}_schema_koeling",
-        "schema_verwarming": f"climate.{ha_key}_schema_verwarming",
-        "klimaat": f"climate.{ha_key}_klimaat",
-        "climacontrol": f"climate.{cc}_climate",
-        "temperature": f"sensor.{cc}_sensor_temperature",
-        "set_temperature": f"sensor.{cc}_set_temperature",
-        "outdoor_temperature": f"sensor.{cc}_outdoor_temperature",
-        "operating": f"sensor.{cc}_operating",
-        "consumption": f"sensor.{cc}_consumption",
-        "current": f"sensor.{cc}_current",
-        "aanwezigheid": f"binary_sensor.{ha_key}_klimaat_aanwezigheid",
-        "schema_enable": f"binary_sensor.{ha_key}_klimaat_schema_enable",
-        "schema_gepauzeerd": f"binary_sensor.{ha_key}_klimaat_schema_gepauzeerd",
-    }
-
-
-# Standaard setup: 5 ClimaControl-binnenunits op 2 outdoor-systemen.
-DEFAULT_THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
+THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
     "woonkamer": {
         "label": "Woonkamer",
         "ha_key": "woonkamer",
@@ -41,7 +16,7 @@ DEFAULT_THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
         "outdoor_system": "achter",
         "precondition_margin_c": 0.5,
         "off_hysteresis_c": 1.0,
-        "entities": _room_key("woonkamer"),
+        "entities": room_key("woonkamer"),
     },
     "slaapkamer_groot": {
         "label": "Slaapkamer groot",
@@ -52,7 +27,18 @@ DEFAULT_THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
         "outdoor_system": "achter",
         "precondition_margin_c": 0.5,
         "off_hysteresis_c": 1.0,
-        "entities": _room_key("slaapkamer_groot"),
+        "entities": room_key("slaapkamer_groot"),
+        "notes": (
+            "Raam vaak open, vooral 's nachts → effectief UA veel hoger dan bij dicht raam. "
+            "Uitzondering: warme zomernachten met airco aan en raam dicht."
+        ),
+        "ventilation_filter": {
+            "enabled": True,
+            "night_start": 21,
+            "night_end": 8,
+            "close_delta_c": 4.0,
+            "night_delta_c": 7.0,
+        },
     },
     "slaapkamer_klein": {
         "label": "Babykamer (Joep)",
@@ -63,7 +49,7 @@ DEFAULT_THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
         "outdoor_system": "achter",
         "precondition_margin_c": 0.5,
         "off_hysteresis_c": 1.0,
-        "entities": _room_key("slaapkamer_klein"),
+        "entities": room_key("slaapkamer_klein"),
     },
     "slaapkamer_voor": {
         "label": "Slaapkamer Noud",
@@ -74,7 +60,7 @@ DEFAULT_THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
         "outdoor_system": "voor",
         "precondition_margin_c": 0.5,
         "off_hysteresis_c": 1.0,
-        "entities": _room_key("slaapkamer_voor"),
+        "entities": room_key("slaapkamer_voor"),
     },
     "kantoor_zolder": {
         "label": "Kantoor / zolder",
@@ -85,8 +71,10 @@ DEFAULT_THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
         "outdoor_system": "voor",
         "precondition_margin_c": 0.5,
         "off_hysteresis_c": 1.0,
+        "q_solar_hint": 0.8,
+        "forecast_optional": True,
         "entities": {
-            **_room_key("zolder"),
+            **room_key("zolder"),
             "schema_koeling": "climate.zolder_schema_koeling",
             "schema_verwarming": "climate.zolder_schema_verwarming",
             "klimaat": "climate.zolder_klimaat",
@@ -104,7 +92,7 @@ DEFAULT_THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-DEFAULT_OUTDOOR_SYSTEMS: Dict[str, Dict[str, str]] = {
+OUTDOOR_SYSTEMS: Dict[str, Dict[str, Any]] = {
     "achter": {
         "label": "SCM60 (zuid)",
         "power": "sensor.airco_achter_totaalvermogen",
@@ -121,21 +109,4 @@ DEFAULT_OUTDOOR_SYSTEMS: Dict[str, Dict[str, str]] = {
     },
 }
 
-DEFAULT_OUTDOOR_TEMP_SENSOR = "sensor.temp_buiten"
-
-
-def get_thermal_rooms(config_rooms=None) -> Dict[str, Dict[str, Any]]:
-    """Geef ruimtedefinities (config override of standaard)."""
-    if config_rooms is None:
-        try:
-            from settings import THERMAL_ROOMS
-            config_rooms = THERMAL_ROOMS
-        except ImportError:
-            config_rooms = None
-    if not config_rooms:
-        return deepcopy(DEFAULT_THERMAL_ROOMS)
-    return deepcopy(config_rooms)
-
-
-def room_ids(rooms: Dict[str, Dict[str, Any]]) -> List[str]:
-    return list(rooms.keys())
+OUTDOOR_TEMP_SENSOR = "sensor.temp_buiten"

@@ -10,6 +10,8 @@ from typing import Dict, Optional, Tuple
 
 import pandas as pd
 
+from thermal.columns import hvac_power_kw
+
 
 def _esc(obj) -> str:
     return json.dumps(obj, ensure_ascii=False)
@@ -64,6 +66,52 @@ def _verdict_label(rmse_vals: list, hvac_err: Optional[float]) -> Tuple[str, str
     if rmse_ok is True and hvac_ok is True:
         return "Redelijk — geschikt als basis voor scenario-vergelijking", "good"
     return "Gemengd — gebruik met voorbehoud, check grafieken", "warn"
+
+
+def _build_data_quality_section(meta: Dict) -> str:
+    """HTML-tabel met sensordekking en overgeslagen uren."""
+    dq = meta.get("data_quality")
+    if not dq:
+        return ""
+    total = dq.get("total_steps", 0)
+    room_labels = meta.get("room_labels", {})
+    global_vs = dq.get("global", {}).get("valid_steps", {})
+    all_vs = dq.get("all_rooms_valid", {})
+    rows = ""
+    for room_id, room_dq in dq.get("rooms", {}).items():
+        label = html.escape(room_labels.get(room_id, room_id))
+        vs = room_dq.get("valid_steps", {})
+        temp = room_dq.get("columns", {}).get("temp", {})
+        temp_cov = temp.get("coverage")
+        temp_s = f"{100 * temp_cov:.0f}%" if temp_cov is not None else "—"
+        first = temp.get("first") or "—"
+        rows += (
+            f"<tr><td>{label}<br><span class='room-id'>{html.escape(room_id)}</span></td>"
+            f"<td>{temp_s}</td><td>{first}</td>"
+            f"<td>{vs.get('n', 0)}</td><td>{vs.get('ignored', 0)}</td>"
+            f"<td>{100 * vs.get('frac', 0):.0f}%</td></tr>"
+        )
+    global_ignored = global_vs.get("ignored", 0)
+    all_ignored = all_vs.get("ignored", 0)
+    return f"""
+<section class="data-quality">
+  <h2>Datadekking — overgeslagen uren</h2>
+  <p class="hint">Een uur telt alleen mee als <strong>buitentemp</strong>, <strong>kamertemp</strong>,
+     <strong>operating</strong> en (bij actief schema) <strong>setpoints</strong> bekend zijn.
+     Ontbrekende buitentemp geldt voor <em>alle</em> ruimtes; ontbrekende kamertemp alleen voor die ruimte.</p>
+  <p class="hint">Globaal: {global_vs.get('n', 0)}/{total} uren met buitentemp
+     ({global_ignored} overgeslagen).
+     Alle ruimtes tegelijk volledig: {all_vs.get('n', 0)}/{total} uren
+     ({all_ignored} overgeslagen).</p>
+  <table class="results-table">
+    <tr>
+      <th>Ruimte</th><th>Temp-dekking</th><th>Eerste meting</th>
+      <th>Bruikbare uren</th><th>Overgeslagen</th><th>Fractie</th>
+    </tr>
+    {rows}
+  </table>
+</section>
+"""
 
 
 def _build_guide_section() -> str:
@@ -130,8 +178,9 @@ def _build_guide_section() -> str:
   <h3>3. Grafieken — waar kijk je naar?</h3>
   <div class="guide-grid">
     <div class="guide-card">
-      <h4>Temperatuur week</h4>
+      <h4>Temperatuur per ruimte</h4>
       <ul>
+        <li>Elke ruimte heeft een <strong>eigen grafiek</strong> (laatste week met data)</li>
         <li><span class="swatch meas"></span> grijs = gemeten, <span class="swatch sim"></span> blauw = simulatie</li>
         <li>Curves moeten <strong>parallel</strong> lopen, niet identiek zijn</li>
         <li>Fout bij inschakelen (steile daling/stijging) is normaler dan fout in stilstand</li>
@@ -152,22 +201,96 @@ def _build_guide_section() -> str:
   <ol class="checklist">
     <li><strong>Groene totaalbeoordeling?</strong> → Ga door naar <code>python main.py --thermal</code></li>
     <li><strong>Oranje op 1–2 ruimtes?</strong> → Bekijk welke kamer; herkalibreren met <code>--force-recalibrate</code> na config-check</li>
-    <li><strong>Rode RMSE op slaapkamer?</strong> → Vaak weinig HVAC-activiteit → weinig signal; langere kalibratieperiode (365 dgn) helpt</li>
+    <li><strong>Rode RMSE op slaapkamer?</strong> → Vaak weinig HVAC-activiteit; bij <em>slaapkamer groot</em> ook variabel raam (open = veel hoger UA, vooral 's nachts)</li>
     <li><strong>HVAC-fout hoog maar temperaturen ok?</strong> → Vermogensmodel (nominaal kW, multi-split) is de zwakke schakel — verwacht in fase 1</li>
-    <li><strong>Alles rood?</strong> → Controleer entity-mapping in <code>thermal/rooms.py</code> en HA-historie-gaten</li>
+    <li><strong>Alles rood?</strong> → Controleer entity-mapping in <code>thermal/rooms.py</code> (zie <code>thermal/rooms.example.py</code>) en HA-historie-gaten</li>
   </ol>
 
   <details class="details">
     <summary>Technische achtergrond (optioneel)</summary>
     <ul>
-      <li><strong>Model:</strong> 1R1C per ruimte (warmtecapaciteit C, warmteverlies UA), eenvoudige COP-curve</li>
-      <li><strong>Kalibratie:</strong> Nelder-Mead fit van C en UA op gemeten temperatuur, baseline-aansturing</li>
+      <li><strong>Model:</strong> 1R1C per ruimte (C, UA, interne warmte Q<sub>int</sub>), eenvoudige COP-curve</li>
+      <li><strong>Beperking:</strong> één UA per ruimte — open raam (bv. slaapkamer groot 's nachts) wordt bij kalibratie/validatie gefilterd waar mogelijk</li>
+      <li><strong>Kalibratie:</strong> Nelder-Mead fit van C, UA en Q<sub>int</sub> op gemeten temperatuur, baseline-aansturing</li>
       <li><strong>Bandmodel:</strong> koeling/verwarming schema-entities + 1°C hysteresis + aanwezigheid</li>
       <li><strong>Artifact:</strong> <code>data/cache/thermal_model.pkl</code> — hergebruik bij elke simulatie</li>
     </ul>
   </details>
 </section>
 """
+
+
+def _chart_sample_for_room(
+    thermal_df: pd.DataFrame,
+    room_id: str,
+    t_sim: pd.Series,
+    *,
+    max_hours: int = 168,
+) -> pd.DataFrame:
+    """Laatste week met zowel gemeten als gesimuleerde temperatuur voor één ruimte."""
+    meas = thermal_df.get(f"{room_id}_temp")
+    if meas is None:
+        return thermal_df.iloc[-max_hours:]
+    ok = t_sim.notna() & meas.notna()
+    if not ok.any():
+        return thermal_df.iloc[-max_hours:]
+    idx = ok[ok].index
+    if len(idx) <= max_hours:
+        return thermal_df.loc[idx[0]:idx[-1]]
+    tail = idx[-max_hours:]
+    return thermal_df.loc[tail[0]:tail[-1]]
+
+
+def _build_room_chart_sections(
+    thermal_df: pd.DataFrame,
+    sim_temps: Dict,
+    room_stats: Dict,
+    room_labels: Dict,
+) -> Tuple[str, Dict]:
+    """HTML-blokken + Chart.js-data per ruimte."""
+    sections: list[str] = []
+    charts: Dict[str, Dict] = {}
+    for room_id, t_sim in sim_temps.items():
+        sample = _chart_sample_for_room(thermal_df, room_id, t_sim)
+        meas = thermal_df.get(f"{room_id}_temp")
+        label = html.escape(room_labels.get(room_id, room_id))
+        st = room_stats.get(room_id, {})
+        rmse = st.get("rmse")
+        bias = st.get("bias")
+        meta_bits = []
+        if rmse is not None:
+            meta_bits.append(f"RMSE {rmse:.2f}°C")
+        if bias is not None:
+            meta_bits.append(f"bias {bias:+.2f}°C")
+        meta_s = " · ".join(meta_bits) if meta_bits else ""
+        canvas_id = f"tempChart_{room_id}"
+        charts[room_id] = {
+            "labels": [t.isoformat() for t in sample.index],
+            "meas": meas.reindex(sample.index).tolist() if meas is not None else [],
+            "sim": t_sim.reindex(sample.index).tolist(),
+            "label": room_labels.get(room_id, room_id),
+        }
+        sections.append(
+            f"<div class='room-chart'>"
+            f"<h3>{label} <span class='room-id'>{html.escape(room_id)}</span></h3>"
+            f"<p class='chart-caption'>{meta_s}</p>"
+            f"<div class='chart-box'><canvas id='{canvas_id}'></canvas></div>"
+            f"</div>"
+        )
+    return "\n".join(sections), charts
+
+
+def _power_chart_sample(thermal_df: pd.DataFrame, *, max_hours: int = 168) -> pd.DataFrame:
+    """Laatste week met outdoor-vermogen."""
+    cols = [c for c in (hvac_power_kw("achter"), hvac_power_kw("voor")) if c in thermal_df.columns]
+    if not cols:
+        return thermal_df.iloc[-max_hours:]
+    mask = thermal_df[cols].fillna(0).abs().sum(axis=1) > 0
+    if mask.any():
+        idx = mask[mask].index
+        tail = idx[-max_hours:] if len(idx) > max_hours else idx
+        return thermal_df.loc[tail[0]:tail[-1]]
+    return thermal_df.iloc[-max_hours:]
 
 
 def generate_validation_report(
@@ -186,43 +309,38 @@ def generate_validation_report(
     meta = validation.get("meta", {})
     room_labels = meta.get("room_labels", {})
     cal_metrics = validation.get("artifact_metrics", {}).get("rooms", {})
-    control_stats = validation.get("rooms_control", {})
-
-    # Laatste week mét gemeten én gesimuleerde temperatuur
-    sample = thermal_df.iloc[-168:]
-    for room_id, t_sim in validation.get("sim_temps", {}).items():
-        meas = thermal_df.get(f"{room_id}_temp")
-        if meas is None:
-            continue
-        ok = t_sim.notna() & meas.notna()
-        if ok.any():
-            last_ok = ok[ok].index[-168:]
-            if len(last_ok) >= 24:
-                sample = thermal_df.loc[last_ok[0]:last_ok[-1]].iloc[-168:]
-                break
-
-    cov_pct = meta.get("outdoor_temp_coverage")
-    cov_warn = ""
-    if cov_pct is not None and cov_pct < 0.9:
-        cov_warn = (
-            f"<p class='hint'><strong>Data-dekking:</strong> buitentemp beschikbaar voor "
-            f"{100 * cov_pct:.0f}% van de periode ({meta.get('period_steps', 0)} van "
-            f"{meta.get('total_steps', 0)} uur gebruikt). "
-            f"Verwijder oude <code>data/cache/thermal_1h_*.pkl</code> en haal opnieuw op "
-            f"als de grafiek leeg of ongecorreleerd lijkt.</p>"
-        )
-
-    chart_data = {"labels": [t.isoformat() for t in sample.index]}
-    for room_id, t_sim in sim_temps.items():
-        chart_data[f"{room_id}_sim"] = t_sim.reindex(sample.index).tolist()
-        meas = thermal_df.get(f"{room_id}_temp")
-        if meas is not None:
-            chart_data[f"{room_id}_meas"] = meas.reindex(sample.index).tolist()
-
+    # Per-ruimte temperatuurgrafieken (eigen weekvenster)
+    room_charts_html, room_charts = _build_room_chart_sections(
+        thermal_df, sim_temps, room_stats, room_labels,
+    )
+    power_sample = _power_chart_sample(thermal_df)
+    power_chart = {
+        "labels": [t.isoformat() for t in power_sample.index],
+    }
     for sys_id in ["achter", "voor"]:
-        pk = f"hvac_power_{sys_id}"
-        if pk in sample.columns:
-            chart_data[pk] = sample[pk].fillna(0).tolist()
+        pk = hvac_power_kw(sys_id)
+        if pk in power_sample.columns:
+            power_chart[pk] = power_sample[pk].fillna(0).tolist()
+    cov_pct = meta.get("outdoor_temp_coverage")
+    min_room_cov = meta.get("min_temp_coverage")
+    overlap = meta.get("overlap_period") or {}
+    data_quality_html = _build_data_quality_section(meta)
+    cov_warn = (
+        "<p class='hint'>Uren met ontbrekende sensordata worden niet meegenomen "
+        "in kalibratie, simulatie of RMSE.</p>"
+    )
+    if cov_pct is not None and cov_pct < 0.99:
+        cov_warn += (
+            f"<p class='hint'><strong>Buitentemp:</strong> beschikbaar voor "
+            f"{100 * cov_pct:.0f}% van de periode — ontbrekende uren gelden voor alle ruimtes.</p>"
+        )
+    if min_room_cov is not None and min_room_cov < 0.99:
+        cov_warn += (
+            f"<p class='hint'><strong>Kamertemperatuur:</strong> minimaal "
+            f"{100 * min_room_cov:.0f}% dekking in HA-historie"
+            + (f" (overlap alle ruimtes vanaf {overlap.get('start', '?')})" if overlap.get("start") else "")
+            + ". Vóór installatie ClimaControl (okt 2025) is dit normaal.</p>"
+        )
 
     rmse_vals = [st.get("rmse") for st in room_stats.values()]
     physics_err = hvac.get("physics_error_pct", hvac.get("error_pct"))
@@ -241,18 +359,17 @@ def generate_validation_report(
         mae_s = f"{mae:.2f}" if mae is not None else "—"
         cal_rmse = cal_metrics.get(room_id, {}).get("rmse")
         cal_s = f"{cal_rmse:.2f}" if cal_rmse is not None else "—"
-        ctrl = control_stats.get(room_id, {})
-        ctrl_rmse = ctrl.get("rmse")
-        ctrl_s = f"{ctrl_rmse:.2f}" if ctrl_rmse is not None else "—"
+        ignored = st.get("ignored_steps")
+        ignored_s = str(ignored) if ignored is not None else "—"
         rows_html += (
             f"<tr>"
             f"<td>{label}<br><span class='room-id'>{html.escape(room_id)}</span></td>"
             f"<td class='{_rmse_class(rmse)}'>{rmse_s}</td>"
-            f"<td class='{_rmse_class(ctrl_rmse)}'>{ctrl_s}</td>"
             f"<td class='{_bias_class(bias)}'>{bias_s}</td>"
             f"<td>{mae_s}</td>"
             f"<td>{cal_s}</td>"
             f"<td>{st.get('n', 0)}</td>"
+            f"<td>{ignored_s}</td>"
             f"</tr>"
         )
 
@@ -334,7 +451,9 @@ h1 {{ margin-bottom: 0.25rem; }}
 .results-table td.warn {{ background: var(--warn-bg); font-weight: 600; }}
 .results-table td.bad {{ background: var(--bad-bg); font-weight: 600; color: var(--bad); }}
 .room-id {{ font-size: 0.78rem; color: var(--muted); }}
-.chart-box {{ max-width: 900px; margin: 1.5rem 0; height: 320px; }}
+.room-chart {{ margin: 1.5rem 0 2rem; padding-top: 0.5rem; border-top: 1px solid #e8edf2; }}
+.room-chart h3 {{ margin: 0 0 0.25rem; font-size: 1.05rem; }}
+.chart-box {{ max-width: 900px; margin: 0.75rem 0 0; height: 280px; }}
 .chart-caption {{ font-size: 0.88rem; color: var(--muted); margin: -0.75rem 0 1rem; }}
 .swatch {{ display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: middle; margin-right: 2px; }}
 .swatch.meas {{ background: #888; }}
@@ -349,18 +468,19 @@ strong.bad {{ color: var(--bad); }}
 <p>Gegenereerd: {datetime.now().strftime("%d-%m-%Y %H:%M")}</p>
 {period}
 {cov_warn}
+{data_quality_html}
 
 <div class="verdict {verdict_cls}">Totaalbeoordeling: {html.escape(verdict_text)}</div>
 
 {guide}
 
-<h2>Resultaten — kamertemperatuur (HA-replay → 1R1C)</h2>
-<p class="chart-caption">Blauw = 1R1C met gemeten HVAC-modes/vermogen. Kolom <em>Bandmodel</em> = oude
-   aansturing op gesimuleerde temp (vaak slechter). Kleuren volgen drempels uit de leesgids.</p>
+<h2>Resultaten — kamertemperatuur (bandmodel)</h2>
+<p class="chart-caption">Blauw = 1R1C met gemeten HVAC-warmte (outdoor kWh × consumption-verdeling × COP).
+   Grijs = gemeten ClimaControl-temp. Geen modulatie-schatting — alleen HA-data.</p>
 <table class="results-table">
 <tr>
-  <th>Ruimte</th><th>RMSE replay (°C)</th><th>RMSE bandmodel</th><th>Bias (°C)</th><th>MAE (°C)</th>
-  <th>Kalibratie RMSE</th><th>N</th>
+  <th>Ruimte</th><th>RMSE (°C)</th><th>Bias (°C)</th><th>MAE (°C)</th>
+  <th>Kalibratie RMSE</th><th>N (bruikbaar)</th><th>Overgeslagen</th>
 </tr>
 {rows_html}
 </table>
@@ -391,50 +511,60 @@ strong.bad {{ color: var(--bad); }}
 <p class="hint">Grote kloof tussen <em>operating</em> en <em>sim aan</em> → bandmodel of aanwezigheid-gating;
    lage <em>gates open</em> → schema gepauzeerd of aanwezigheidssensor.</p>
 
-<h2>Grafiek — temperatuur (laatste week met data)</h2>
-<p class="chart-caption">Visuele check: lopen gemeten (grijs) en replay-simulatie (blauw) parallel?</p>
-<div class="chart-box"><canvas id="tempChart"></canvas></div>
+<h2>Grafieken — temperatuur per ruimte</h2>
+<p class="chart-caption">Laatste ~7 dagen met zowel gemeten als gesimuleerde temperatuur.
+   Visuele check: lopen grijs en blauw parallel?</p>
+{room_charts_html}
 
-<h2>Grafiek — outdoor vermogen (laatste week)</h2>
-<p class="chart-caption">Wanneer draait achter (SCM60) vs. voor (SCM40)? Simulatie moet dezelfde
-   actieve uren raken; piekhoogte mag afwijken.</p>
+<h2>Grafiek — outdoor vermogen</h2>
+<p class="chart-caption">Wanneer draait achter (SCM60) vs. voor (SCM40)?</p>
 <div class="chart-box"><canvas id="powerChart"></canvas></div>
 
 <script>
-const DATA = {_esc(chart_data)};
-const ctx1 = document.getElementById('tempChart');
-const datasets = [];
-for (const key of Object.keys(DATA)) {{
-  if (key.endsWith('_meas')) {{
-    datasets.push({{ label: key.replace('_meas','')+' (gemeten)', data: DATA[key],
-      borderColor: '#888', tension: 0.1, pointRadius: 0 }});
-  }}
-  if (key.endsWith('_sim')) {{
-    datasets.push({{ label: key.replace('_sim','')+' (sim)', data: DATA[key],
-      borderColor: '#06c', tension: 0.1, pointRadius: 0, borderDash: [4,3] }});
-  }}
+const ROOM_CHARTS = {_esc(room_charts)};
+const POWER_DATA = {_esc(power_chart)};
+
+for (const [roomId, data] of Object.entries(ROOM_CHARTS)) {{
+  const canvas = document.getElementById('tempChart_' + roomId);
+  if (!canvas) continue;
+  new Chart(canvas, {{
+    type: 'line',
+    data: {{
+      labels: data.labels,
+      datasets: [
+        {{ label: 'Gemeten', data: data.meas, borderColor: '#888', tension: 0.25, pointRadius: 0, spanGaps: false }},
+        {{ label: 'Simulatie', data: data.sim, borderColor: '#06c', tension: 0.25, pointRadius: 0, borderDash: [4, 3], spanGaps: false }},
+      ],
+    }},
+    options: {{
+      plugins: {{
+        title: {{ display: false }},
+        legend: {{ position: 'bottom', labels: {{ boxWidth: 10 }} }},
+      }},
+      scales: {{
+        x: {{ display: false }},
+        y: {{ title: {{ display: true, text: '°C' }} }},
+      }},
+    }},
+  }});
 }}
-new Chart(ctx1, {{ type: 'line', data: {{ labels: DATA.labels, datasets }},
-  options: {{
-    plugins: {{ legend: {{ position: 'bottom', labels: {{ boxWidth: 10, font: {{ size: 10 }} }} }} }},
-    scales: {{ x: {{ display: false }}, y: {{ title: {{ display: true, text: '°C' }} }} }}
-  }}
-}});
 
 const ctx2 = document.getElementById('powerChart');
 const pds = [];
-for (const key of ['hvac_power_achter', 'hvac_power_voor']) {{
-  if (DATA[key]) {{
+for (const key of ['hvac_power_kw_achter', 'hvac_power_kw_voor']) {{
+  if (POWER_DATA[key]) {{
     const lbl = key.includes('achter') ? 'Achter SCM60 (W)' : 'Voor SCM40 (W)';
-    pds.push({{ label: lbl, data: DATA[key], tension: 0.1, pointRadius: 0 }});
+    pds.push({{ label: lbl, data: POWER_DATA[key], tension: 0.1, pointRadius: 0 }});
   }}
 }}
-new Chart(ctx2, {{ type: 'line', data: {{ labels: DATA.labels, datasets: pds }},
-  options: {{
-    plugins: {{ legend: {{ position: 'bottom' }} }},
-    scales: {{ x: {{ display: false }}, y: {{ title: {{ display: true, text: 'W' }} }} }}
-  }}
-}});
+if (ctx2 && pds.length) {{
+  new Chart(ctx2, {{ type: 'line', data: {{ labels: POWER_DATA.labels, datasets: pds }},
+    options: {{
+      plugins: {{ legend: {{ position: 'bottom' }} }},
+      scales: {{ x: {{ display: false }}, y: {{ title: {{ display: true, text: 'W' }} }} }}
+    }}
+  }});
+}}
 </script>
 </body>
 </html>"""
