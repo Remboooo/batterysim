@@ -15,6 +15,7 @@ from data.loader import DataLoader
 from simulation.simulator import EnergySimulator
 from thermal.artifacts import config_hash, load_model
 from thermal.calibrate import calibrate_all
+from thermal.columns import hvac_power_kw
 from thermal.frame_enrich import attach_pv_to_thermal
 from thermal.loader import load_thermal_frame
 from thermal.rooms_registry import get_outdoor_systems, get_thermal_rooms
@@ -152,12 +153,19 @@ def run_validate(
         last_week = thermal_df.index[-168:] if len(thermal_df) >= 168 else thermal_df.index
         n_lw = len(last_week)
         start_i = len(thermal_df) - n_lw
-        
+
+        power_col = hvac_power_kw(rooms[room_id].get("outdoor_system", "achter"))
+        hvac_power_arr = pd.to_numeric(
+            thermal_df.get(power_col, pd.Series(0.0, index=thermal_df.index)), errors="coerce",
+        ).fillna(0.0).to_numpy()
+
         sim_data[room_id] = {
             "labels": [str(ts) for ts in last_week],
             "meas": [float(meas_arr[i]) if np.isfinite(meas_arr[i]) else None for i in range(start_i, start_i + n_lw)],
             "forecast": [float(forecasts[i]) if np.isfinite(forecasts[i]) else None for i in range(start_i, start_i + n_lw)],
             "off_sim": [float(off_temps[i]) if np.isfinite(off_temps[i]) else None for i in range(start_i, start_i + n_lw)],
+            "pv": [float(pv_arr[i]) for i in range(start_i, start_i + n_lw)],
+            "hvac_power": [float(hvac_power_arr[i]) for i in range(start_i, start_i + n_lw)],
         }
     
     if output_path is None:
@@ -237,6 +245,7 @@ th{{background:#f0f4f8}}
 .chart-caption{{font-size:.88rem;color:var(--muted)}}
 .swatch{{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:middle;margin-right:2px}}
 .swatch.meas{{background:#888}}.swatch.forecast{{background:#06c}}.swatch.off{{background:#c60}}
+.swatch.pv{{background:#e8a33d}}.swatch.hvacpower{{background:#7b3fa0}}
 </style></head><body>
 <h1>📈 Drift-model — Validatie</h1>
 <p>Gegenereerd: {pd.Timestamp.now().strftime('%d-%m-%Y %H:%M')}</p>
@@ -271,23 +280,62 @@ dT/dt = drift + heating_rate (≥0)                  ← airco verwarmen
 <p class="chart-caption">
 <span class="swatch meas"></span> gemeten ·
 <span class="swatch forecast"></span> h=6 forecast ·
-<span class="swatch off"></span> HVAC-off (zou ≥ forecast moeten zijn bij koelen, ≤ bij verwarmen)
+<span class="swatch off"></span> HVAC-off (zou ≥ forecast moeten zijn bij koelen, ≤ bij verwarmen) ·
+<span class="swatch pv"></span> PV-productie (rechteras, kWh/uur) ·
+<span class="swatch hvacpower"></span> buitenunit vermogen (rechteras, kW — gedeeld met andere ruimtes op dezelfde unit)
 </p>
 {_room_charts(rooms_cfg, sim_data)}
 
 <script>
 const SIM_DATA = {_json.dumps(sim_data, default=str)};
 
+// Verticale lijn op de dichtstbijzijnde x-positie bij hover (i.p.v. pixel-perfect op de lijn).
+const crosshairPlugin = {{
+    id: 'crosshair',
+    afterDraw(chart) {{
+        const active = chart.getActiveElements();
+        if (!active || !active.length) return;
+        const x = active[0].element.x;
+        const {{top, bottom}} = chart.chartArea;
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, bottom);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.restore();
+    }}
+}};
+Chart.register(crosshairPlugin);
+
 for (const [rid, data] of Object.entries(SIM_DATA)) {{
     const canvas = document.getElementById('chart_' + rid);
     if (!canvas) continue;
     new Chart(canvas, {{type:'line',
         data:{{labels:data.labels, datasets:[
-            {{label:'Gemeten',data:data.meas,borderColor:'#888',tension:0.25,pointRadius:0,spanGaps:false}},
-            {{label:'h=6 forecast',data:data.forecast,borderColor:'#06c',tension:0.25,pointRadius:0,borderDash:[4,3],spanGaps:false}},
-            {{label:'HVAC-off',data:data.off_sim,borderColor:'#c60',tension:0.25,pointRadius:0,borderDash:[2,4],spanGaps:false}},
+            {{label:'Gemeten',data:data.meas,borderColor:'#888',tension:0.25,pointRadius:0,spanGaps:false,yAxisID:'y'}},
+            {{label:'h=6 forecast',data:data.forecast,borderColor:'#06c',tension:0.25,pointRadius:0,borderDash:[4,3],spanGaps:false,yAxisID:'y'}},
+            {{label:'HVAC-off',data:data.off_sim,borderColor:'#c60',tension:0.25,pointRadius:0,borderDash:[2,4],spanGaps:false,yAxisID:'y'}},
+            {{label:'PV productie',data:data.pv,borderColor:'#e8a33d',backgroundColor:'rgba(232,163,61,0.15)',
+              fill:true,tension:0.15,pointRadius:0,borderWidth:1,spanGaps:false,yAxisID:'y1'}},
+            {{label:'Buitenunit vermogen',data:data.hvac_power,borderColor:'#7b3fa0',tension:0.15,pointRadius:0,
+              borderWidth:1.25,spanGaps:false,yAxisID:'y1'}},
         ]}},
-        options:{{plugins:{{legend:{{position:'bottom',labels:{{boxWidth:10}}}}}},scales:{{x:{{display:false}},y:{{title:{{display:true,text:'°C'}}}}}}}}
+        options:{{
+            interaction:{{mode:'index',intersect:false}},
+            plugins:{{
+                legend:{{position:'bottom',labels:{{boxWidth:10}}}},
+                tooltip:{{mode:'index',intersect:false}},
+            }},
+            scales:{{
+                x:{{display:false}},
+                y:{{position:'left',title:{{display:true,text:'°C'}}}},
+                y1:{{position:'right',title:{{display:true,text:'kW'}},grid:{{drawOnChartArea:false}},beginAtZero:true}},
+            }},
+        }}
     }});
 }}
 </script></body></html>"""
