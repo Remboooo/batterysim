@@ -64,8 +64,8 @@ def run_validate(
     days: int = THERMAL_CALIBRATION_DAYS,
     *,
     output_path: Optional[str] = None,
-) -> Tuple[Dict, Optional[Path]]:
-    """Valideer drift-model en genereer HTML-rapport."""
+) -> Tuple[Dict, Path]:
+    """Valideer drift-model en genereer HTML-rapport (timestamped default pad als output_path leeg is)."""
     from thermal.model import DriftParams, simulate_drift, simulate_open_loop_drift, _drift_per_hour
     from thermal.controller import ha_replay_mode
     
@@ -160,13 +160,14 @@ def run_validate(
             "off_sim": [float(off_temps[i]) if np.isfinite(off_temps[i]) else None for i in range(start_i, start_i + n_lw)],
         }
     
-    html_path = None
-    if output_path:
-        html = _generate_html(thermal_df, artifact, validation, sim_data, days)
-        html_path = Path(output_path)
-        html_path.write_text(html, encoding="utf-8")
-        logger.info("Drift-model validatierapport: %s", html_path)
-    
+    if output_path is None:
+        timestamp = datetime.now(tz=timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S")
+        output_path = f"thermal_validatie_{timestamp}.html"
+    html = _generate_html(thermal_df, artifact, validation, sim_data, days)
+    html_path = Path(output_path)
+    html_path.write_text(html, encoding="utf-8")
+    logger.info("Drift-model validatierapport: %s", html_path)
+
     return validation, html_path
 
 
