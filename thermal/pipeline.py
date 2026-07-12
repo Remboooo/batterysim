@@ -23,6 +23,19 @@ from thermal.rooms_registry import get_outdoor_systems, get_thermal_rooms
 logger = logging.getLogger(__name__)
 
 
+def _hvac_increment(mode: str, j: int, params, alloc_arr: Optional[np.ndarray]) -> float:
+    """HVAC-bijdrage (°C/h) op stap j: vermogens-proportioneel als beschikbaar en beter, anders vlak."""
+    if mode == "cool":
+        if alloc_arr is not None and params.cool_uses_power:
+            return params.cool_rate_per_kw * alloc_arr[j]
+        return params.cooling_rate
+    if mode == "heat":
+        if alloc_arr is not None and params.heat_uses_power:
+            return params.heat_rate_per_kw * alloc_arr[j]
+        return params.heating_rate
+    return 0.0
+
+
 def _date_range(days: int):
     end = datetime.now(tz=timezone.utc).replace(tzinfo=None)
     start = end - timedelta(days=days)
@@ -69,64 +82,69 @@ def run_validate(
     """Valideer drift-model en genereer HTML-rapport (timestamped default pad als output_path leeg is)."""
     from thermal.model import DriftParams, simulate_drift, simulate_open_loop_drift, _drift_per_hour
     from thermal.controller import ha_replay_mode
-    
+    from thermal.power_alloc import allocate_all_rooms
+
     prepared = simulator.load_and_prepare_data(days)
     loader = simulator.data_loader
     thermal_df = attach_pv_to_thermal(load_thermal_data(loader, prepared.index, days), prepared)
     rooms = get_thermal_rooms()
-    artifact = load_model(require_hash=config_hash(rooms, get_outdoor_systems()))
-    
+    outdoor_systems = get_outdoor_systems()
+    artifact = load_model(require_hash=config_hash(rooms, outdoor_systems))
+    alloc_by_room = allocate_all_rooms(thermal_df, rooms, outdoor_systems)
+
     validation: Dict = {"rooms": {}, "forecast": {}}
     sim_data: Dict = {}
-    
+
     t_out_arr = thermal_df["outdoor_temp"].to_numpy(dtype=float)
     pv_arr = pd.to_numeric(
         thermal_df.get("pv_production", pd.Series(0, index=thermal_df.index)),
         errors="coerce",
     ).fillna(0.0).to_numpy()
-    
+
     for room_id in rooms:
         r = artifact["rooms"].get(room_id, {})
         if "a" not in r:
             continue
-        
+
         params = DriftParams(
             a=r["a"], b=r["b"], q0=r.get("q0", 0.0),
             cooling_rate=r.get("cooling_rate", 0),
             heating_rate=r.get("heating_rate", 0),
+            cool_rate_per_kw=r.get("cool_rate_per_kw", 0.0),
+            heat_rate_per_kw=r.get("heat_rate_per_kw", 0.0),
+            cool_uses_power=r.get("cool_uses_power", False),
+            heat_uses_power=r.get("heat_uses_power", False),
         )
-        
+        alloc_arr = alloc_by_room[room_id].to_numpy() if room_id in alloc_by_room else None
+
         modes = np.array([ha_replay_mode(thermal_df.iloc[i], room_id) for i in range(len(thermal_df))])
         meas = thermal_df.get(f"{room_id}_temp")
         meas_arr = meas.to_numpy(dtype=float) if meas is not None else np.full(len(thermal_df), np.nan)
-        
+
         # --- Rolling h=6 forecast ---
         h = 6
         errors, pers_errors, forecasts = [], [], np.full(len(thermal_df), np.nan)
-        
+
         for i in range(len(thermal_df) - h):
             if not np.isfinite(meas_arr[i]):
                 continue
             if not all(np.isfinite(t_out_arr[j]) and np.isfinite(meas_arr[j]) for j in range(i, i + h + 1)):
                 continue
-            
+
             t = float(meas_arr[i])
             for j in range(i + 1, i + h + 1):
                 drift = _drift_per_hour(t, t_out_arr[j], pv_arr[j], params)
                 m = modes[j] if j < len(modes) else "off"
-                if m == "cool":
-                    drift += params.cooling_rate
-                elif m == "heat":
-                    drift += params.heating_rate
+                drift += _hvac_increment(m, j, params, alloc_arr)
                 t += drift
-            
+
             forecasts[i + h] = t
             errors.append(t - meas_arr[i + h])
             pers_errors.append(meas_arr[i] - meas_arr[i + h])
-        
+
         h6_rmse = float(np.sqrt(np.mean(np.array(errors) ** 2))) if errors else float("nan")
         pers_rmse = float(np.sqrt(np.mean(np.array(pers_errors) ** 2))) if pers_errors else float("nan")
-        
+
         # --- Rolling h=1 forecast ---
         h1_errors = []
         for i in range(len(thermal_df) - 1):
@@ -134,10 +152,7 @@ def run_validate(
                 continue
             drift = _drift_per_hour(meas_arr[i], t_out_arr[i + 1], pv_arr[i + 1], params)
             m = modes[i + 1] if i + 1 < len(modes) else "off"
-            if m == "cool":
-                drift += params.cooling_rate
-            elif m == "heat":
-                drift += params.heating_rate
+            drift += _hvac_increment(m, i + 1, params, alloc_arr)
             h1_errors.append((meas_arr[i] + drift) - meas_arr[i + 1])
         h1_rmse = float(np.sqrt(np.mean(np.array(h1_errors) ** 2))) if h1_errors else float("nan")
         
@@ -220,10 +235,16 @@ def _generate_html(thermal_df, artifact, validation, sim_data, days) -> str:
         label = r.get("label", rid)
         r2 = r.get("drift_r2", 0.0)
         r2_cls = "good" if r2 >= 0.15 else ("warn" if r2 >= LOW_CONFIDENCE_R2 else "bad")
+        cool_txt = (
+            f"{r['cool_rate_per_kw']:.4f}/kW" if r.get("cool_uses_power") else f"{r.get('cooling_rate',0):.4f}"
+        )
+        heat_txt = (
+            f"{r['heat_rate_per_kw']:.4f}/kW" if r.get("heat_uses_power") else f"{r.get('heating_rate',0):.4f}"
+        )
         prows += (
             f"<tr><td>{label}</td>"
             f"<td>{r.get('q0', 0.0):+.4f}</td><td>{r['a']:.4f}</td><td>{r['b']:.4f}</td>"
-            f"<td>{r.get('cooling_rate',0):.4f}</td><td>{r.get('heating_rate',0):.4f}</td>"
+            f"<td>{cool_txt}</td><td>{heat_txt}</td>"
             f"<td class='{r2_cls}'>{r2:.3f}</td>"
             f"<td>{r.get('fit_window_hours', 1)}h</td>"
             f"<td>{r.get('drift_rmse',0):.3f}</td>"
@@ -266,11 +287,18 @@ dT/dt = drift + heating_rate (≥0)                  ← airco verwarmen
 geforceerd ≥ 0; <code>q0</code> mag vrij zijn (kan negatief zijn bij bv. constante
 mechanische afzuiging). Gefit op geaggregeerde HVAC-off vensters (het venster met
 de beste R² per ruimte, meestal 6–24 uur — op losse uurwaarden is de natuurlijke
-drift voor een goed geïsoleerde kamer vaak kleiner dan de meetruis). Cooling/heating
-rates blijven op uurresolutie gefit als residual t.o.v. die drift-baseline, en worden
-geforceerd op het fysisch juiste teken. Een lage R² (rood/oranje in de tabel
-hieronder) betekent dat er voor die ruimte weinig betrouwbaar signaal is gevonden —
-neem <code>a</code>/<code>b</code>/<code>q0</code> dan met een korrel zout.</p>
+drift voor een goed geïsoleerde kamer vaak kleiner dan de meetruis). Een lage R²
+(rood/oranje in de tabel hieronder) betekent dat er voor die ruimte weinig
+betrouwbaar signaal is gevonden — neem <code>a</code>/<code>b</code>/<code>q0</code>
+dan met een korrel zout.</p>
+<p><strong>Cooling/heating rate.</strong> Per kamer wordt zowel een vlakke rate
+(°C/h, historisch gemiddelde ongeacht hoeveel andere kamers tegelijk op hetzelfde
+buitensysteem draaiden) als een vermogens-proportionele rate (°C/h per kW
+toegewezen vermogen — zie <code>thermal.power_alloc</code>) gefit; de tabel
+gebruikt per kamer/modus welke van de twee de laagste RMSE geeft ("/kW" in de
+tabel = vermogens-proportioneel gekozen). De vermogens-variant is fysisch
+zuiverder (extrapoleert naar "deze kamer alleen, vol vermogen"), de vlakke
+variant is een fallback voor wanneer er te weinig signaal in het vermogen zit.</p>
 <p><strong>Grafieken:</strong></p>
 <ul>
 <li><span class="swatch meas"></span> <strong>Grijs</strong> = gemeten temperatuur</li>
@@ -286,7 +314,7 @@ neem <code>a</code>/<code>b</code>/<code>q0</code> dan met een korrel zout.</p>
 
 <h2>🔧 Parameters</h2>
 <table>
-<tr><th>Ruimte</th><th>q0 (intern)</th><th>a (T<sub>out</sub>)</th><th>b (PV)</th><th>cool °C/h</th><th>heat °C/h</th><th>fit R²</th><th>venster</th><th>drift RMSE</th><th>n<sub>off</sub></th><th>n<sub>cool</sub></th><th>n<sub>heat</sub></th></tr>
+<tr><th>Ruimte</th><th>q0 (intern)</th><th>a (T<sub>out</sub>)</th><th>b (PV)</th><th>cool (°C/h, /kW=vermogen-proportioneel)</th><th>heat (°C/h, /kW=vermogen-proportioneel)</th><th>fit R²</th><th>venster</th><th>drift RMSE</th><th>n<sub>off</sub></th><th>n<sub>cool</sub></th><th>n<sub>heat</sub></th></tr>
 {prows}</table>
 
 <h2>📈 Temperatuur per Ruimte (laatste ~7 dagen)</h2>
