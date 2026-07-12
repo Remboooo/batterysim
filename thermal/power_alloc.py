@@ -43,6 +43,63 @@ def system_active_mask(thermal_df: pd.DataFrame, room_ids: List[str]) -> pd.Data
     return pd.DataFrame(data, index=thermal_df.index)
 
 
+def operating_mask(thermal_df: pd.DataFrame, room_ids: List[str]) -> pd.DataFrame:
+    """Per-kamer boolean per uur: ``{room}_operating`` (compressor bevestigd op deze kamer).
+
+    Betrouwbaarste signaal wanneer aanwezig, maar pas sinds 2026-04-16 geïntroduceerd —
+    dekt dus maar een deel van een kalibratiejaar. Ontbrekende data valt terug op 0
+    (niet onderscheiden van "bevestigd niet actief"): overal waar dit gebruikt wordt,
+    leidt "geen signaal" toch al tot dezelfde fallback als "signaal zegt inactief", dus
+    dat is geen probleem — zie ``combined_active_mask``.
+    """
+    return pd.DataFrame(
+        {rid: thermal_df.get(f"{rid}_operating", 0).fillna(0).astype(bool) for rid in room_ids},
+        index=thermal_df.index,
+    )
+
+
+def iu_fan_active_mask(thermal_df: pd.DataFrame, room_ids: List[str]) -> pd.DataFrame:
+    """Per-kamer boolean per uur: indoor-unit ventilatorstand > 0.
+
+    Dekt de volledige bruikbare periode (sinds installatie, ~gelijk met de eerste
+    kamertemp-metingen) — in tegenstelling tot ``operating`` (pas sinds 2026-04-16).
+    Gevalideerd tegen ruwe HA-geschiedenis: valt exact op 0 tijdens een onafhankelijk
+    bevestigd nul-vermogen-uur. De concrete ventilatorstand (1–5+) bleek geen bruikbare
+    verdeelsleutel tussen gelijktijdig actieve kamers (ruis/vertraging bij minuutresolutie,
+    zie thermal/ROADMAP.md) — hier alleen gebruikt als aan/uit-gate, niet als gewicht.
+    """
+    from thermal.columns import room_iu_fan
+    return pd.DataFrame(
+        {rid: pd.to_numeric(thermal_df.get(room_iu_fan(rid), 0.0), errors="coerce").fillna(0.0) > 0
+         for rid in room_ids},
+        index=thermal_df.index,
+    )
+
+
+def combined_active_mask(
+    schema_active: pd.DataFrame,
+    iu_fan_active: pd.DataFrame,
+    operating: pd.DataFrame,
+) -> pd.DataFrame:
+    """Verdeelpool per uur: ``operating`` > ``iu_fan`` > schema, in aflopende betrouwbaarheid.
+
+    Alle drie geven "geen enkele kamer actief" terug wanneer ze zelf geen data hebben voor
+    die periode (zie hun eigen docstrings) — dus deze cascade degradeert vanzelf netjes:
+    - 2026-04-16 en later: ``operating`` beschikbaar, meest precies (compressor bevestigd).
+    - installatiedatum t/m 2026-04-15: alleen ``iu_fan``, dekt bijna het hele jaar.
+    - schema-only: puur als er ook geen ``iu_fan``-data is (bv. vóór installatie).
+    Schema alleen ("een band is gepland") wordt nooit als "actief" bevestigd zodra er een
+    beter signaal is — schema-actief-maar-idle (setpoint al bereikt) is precies het geval
+    dat dit voorkomt.
+    """
+    any_fan = iu_fan_active.any(axis=1)
+    any_operating = operating.any(axis=1)
+    combined = schema_active.copy()
+    combined.loc[any_fan] = iu_fan_active.loc[any_fan]
+    combined.loc[any_operating] = operating.loc[any_operating]
+    return combined.astype(bool)
+
+
 def allocate_system_power(
     power_kw: pd.Series,
     active: pd.DataFrame,
@@ -81,7 +138,10 @@ def allocate_all_rooms(
         if power_col not in thermal_df.columns:
             continue
         power_kw = pd.to_numeric(thermal_df[power_col], errors="coerce").fillna(0.0)
-        active = system_active_mask(thermal_df, sys_rooms)
+        schema_active = system_active_mask(thermal_df, sys_rooms)
+        iu_fan_active = iu_fan_active_mask(thermal_df, sys_rooms)
+        operating = operating_mask(thermal_df, sys_rooms)
+        active = combined_active_mask(schema_active, iu_fan_active, operating)
         weights = room_capacity_weights(rooms, sys_rooms)
         alloc = allocate_system_power(power_kw, active, weights)
         for rid in sys_rooms:
