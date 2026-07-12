@@ -39,6 +39,11 @@ def room_consumption_energy_kwh(room_id: str) -> str:
     return f"{room_id}_consumption_energy_kwh"
 
 
+def room_iu_fan(room_id: str) -> str:
+    """Indoor-unit ventilatorstand (0 = uit) — betrouwbare, volledig-jaar gate-signaal."""
+    return f"{room_id}_iu_fan"
+
+
 # Legacy model-kolommen (oude cache / oude code)
 LEGACY_HVAC_ENERGY_KWH = "hvac_kwh_{sys_id}"
 LEGACY_ROOM_CONSUMPTION_KWH = "{room_id}_consumption_kwh"

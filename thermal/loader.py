@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import time
-from contextlib import nullcontext
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
@@ -15,11 +14,11 @@ from authconfig import HA_URL, HA_TOKEN
 from thermal.progress import ThermalFetchProgress
 from settings import TIME_RESOLUTION_MINUTES
 from data.loader import DataFetchError, DataLoader, HA_RESAMPLE_RULE
-from thermal.artifacts import config_hash
 from thermal.columns import (
     raw_hvac_energy_cumulative_kwh,
     raw_hvac_power_w,
     raw_room_consumption_cumulative_kwh,
+    room_iu_fan,
 )
 from thermal.data_quality import build_coverage_report
 from thermal.rooms_registry import get_outdoor_systems, get_outdoor_temp_sensor, get_thermal_rooms
@@ -80,25 +79,38 @@ def _reference_index(start_date: datetime, end_date: datetime, rule: str) -> pd.
     return pd.date_range(start.floor(freq), end, freq=freq, tz="Europe/Amsterdam", inclusive="left")
 
 
-def _thermal_cache_type(
-    rooms: Dict,
-    outdoor_systems: Dict,
-    *,
-    rule: Optional[str] = None,
-) -> str:
-    """Cache-sleutel voor onverwerkte HA-data."""
-    rule = rule or _resample_rule()
-    return f"thermal_ha_{rule}_{config_hash(rooms, outdoor_systems)}"
+def _entity_cache_type(key: str, rule: str) -> str:
+    """Filesystem-veilige, per-veld cache-sleutel.
+
+    Eén cachebestand per opgehaald veld (temperatuur, vermogen, operating, ...) i.p.v.
+    één hash over de hele roomconfig samen — een nieuw veld toevoegen (of een
+    entity-naam wijzigen voor één kamer) dwingt dan alleen een fetch voor dat ene veld
+    af, niet een volledige refetch van het hele jaar voor alles.
+    """
+    safe = key.replace(".", "_").replace("/", "_").replace(" ", "_")
+    return f"thermal_ent_{rule}_{safe}"
 
 
-def _count_thermal_entities(rooms: Dict, outdoor_systems: Dict) -> int:
-    per_room = 1 + 5 + 2 + 1
-    return 1 + len(outdoor_systems) * 2 + len(rooms) * per_room
+def _load_field(
+    loader: DataLoader,
+    cache_key: str,
+    start_date: datetime,
+    end_date: datetime,
+    rule: str,
+    label: str,
+    fetch_one: Callable[[datetime, datetime, pd.DatetimeIndex, "ThermalFetchProgress"], pd.DataFrame],
+) -> pd.DataFrame:
+    """Haal één thermal-veld op met een eigen incrementele cache (zie ``_entity_cache_type``)."""
+    def fetch_range(range_start: datetime, range_end: datetime) -> pd.DataFrame:
+        ref_index = _reference_index(range_start, range_end, rule)
+        if len(ref_index) == 0:
+            return pd.DataFrame()
+        n_chunks = _chunk_count(pd.Timestamp(range_start), pd.Timestamp(range_end))
+        period = f"{range_start:%Y-%m-%d} → {range_end:%Y-%m-%d}"
+        with ThermalFetchProgress(n_chunks, period=f"{label} · {period}") as progress:
+            return fetch_one(range_start, range_end, ref_index, progress)
 
-
-def _total_ha_requests(start_date: datetime, end_date: datetime, rooms: Dict, outdoor_systems: Dict) -> int:
-    n_chunks = _chunk_count(pd.Timestamp(start_date), pd.Timestamp(end_date))
-    return _count_thermal_entities(rooms, outdoor_systems) * n_chunks
+    return loader._load_incremental(_entity_cache_type(cache_key, rule), start_date, end_date, fetch_range)
 
 
 def _align_observation_series(s: pd.Series, target_index: pd.DatetimeIndex) -> pd.Series:
@@ -341,7 +353,7 @@ def fetch_ha_climate_fan_mode(
     return fan_s.resample(resample_rule).last().ffill()
 
 
-def _fetch_thermal_raw(
+def _load_thermal_fields(
     loader: DataLoader,
     start_date: datetime,
     end_date: datetime,
@@ -349,104 +361,144 @@ def _fetch_thermal_raw(
     rooms: Dict,
     outdoor_systems: Dict,
     rule: str,
-    ref_index: pd.DatetimeIndex,
-    progress: Optional[ThermalFetchProgress] = None,
 ) -> pd.DataFrame:
     """
-    Haal onverwerkte thermal-kolommen op uit HA.
+    Haal alle onverwerkte thermal-velden op uit HA, elk met een eigen incrementele cache.
 
-    Cache bevat alleen HA-waarden (cumulatief kWh, vermogen in W, temperaturen, status).
-    Omzetting naar kWh/kW gebeurt bij ``load_thermal_frame``.
+    Omzetting naar kWh/kW gebeurt bij ``load_thermal_frame`` (via ``build_model_frame``).
     """
-    del loader
-    data: Dict[str, pd.Series] = {}
+    columns: Dict[str, pd.Series] = {}
 
-    def tick(label: str) -> ChunkCallback:
-        if progress is None:
-            return lambda: None
-        return lambda: progress.tick(label)
+    def add(cache_key: str, label: str, fetch_one) -> pd.DataFrame:
+        return _load_field(loader, cache_key, start_date, end_date, rule, label, fetch_one)
 
-    entity = get_outdoor_temp_sensor()
-    try:
-        tout = fetch_ha_numeric_series(
-            entity, start_date, end_date, resample_rule=rule, on_chunk=tick("buitentemp"),
+    def take(df: pd.DataFrame, col: str, dtype) -> pd.Series:
+        return df[col] if col in df.columns else pd.Series(dtype=dtype)
+
+    # --- buitentemperatuur (globaal) ---
+    outdoor_entity = get_outdoor_temp_sensor()
+
+    def _fetch_outdoor_temp(s, e, ref, progress):
+        try:
+            tout = fetch_ha_numeric_series(outdoor_entity, s, e, resample_rule=rule, on_chunk=lambda: progress.tick(""))
+            return _align_series(tout, ref).to_frame("outdoor_temp")
+        except DataFetchError as ex:
+            logger.warning("Buitentemp mislukt (%s): %s", outdoor_entity, ex)
+            return pd.DataFrame({"outdoor_temp": pd.Series(np.nan, index=ref)})
+
+    columns["outdoor_temp"] = take(
+        add(outdoor_entity, "buitentemp", _fetch_outdoor_temp), "outdoor_temp", float,
+    )
+    if len(columns["outdoor_temp"]) and columns["outdoor_temp"].notna().mean() < 0.1:
+        raise DataFetchError(
+            f"Buitentemp grotendeels leeg voor {start_date:%Y-%m-%d}..{end_date:%Y-%m-%d} "
+            f"— check {outdoor_entity}"
         )
-        data["outdoor_temp"] = _align_series(tout, ref_index)
-    except DataFetchError as e:
-        logger.warning("Buitentemp mislukt (%s): %s", entity, e)
-        data["outdoor_temp"] = pd.Series(np.nan, index=ref_index)
 
+    # --- outdoor units: vermogen + energie ---
     for sys_id, sys_cfg in outdoor_systems.items():
         power_ent = sys_cfg.get("power")
-        energy_ent = sys_cfg.get("energy")
         if power_ent:
-            try:
-                pw = fetch_ha_numeric_series(
-                    power_ent, start_date, end_date, resample_rule=rule, agg="mean",
-                    on_chunk=tick(f"vermogen {sys_id}"),
-                )
-                data[raw_hvac_power_w(sys_id)] = _align_series(pw, ref_index).fillna(0.0)
-            except DataFetchError as e:
-                logger.warning("Outdoor vermogen mislukt (%s): %s", power_ent, e)
-        if energy_ent:
-            try:
-                cum = fetch_ha_numeric_series(
-                    energy_ent, start_date, end_date, resample_rule=rule, agg="last",
-                    on_chunk=tick(f"energie {sys_id}"),
-                )
-                data[raw_hvac_energy_cumulative_kwh(sys_id)] = _align_observation_series(cum, ref_index)
-            except DataFetchError as e:
-                logger.warning("Outdoor energie-integrator mislukt (%s): %s", energy_ent, e)
+            col = raw_hvac_power_w(sys_id)
 
+            def _fetch_power(s, e, ref, progress, power_ent=power_ent, col=col):
+                try:
+                    pw = fetch_ha_numeric_series(power_ent, s, e, resample_rule=rule, agg="mean", on_chunk=lambda: progress.tick(""))
+                    return _align_series(pw, ref).fillna(0.0).to_frame(col)
+                except DataFetchError as ex:
+                    logger.warning("Outdoor vermogen mislukt (%s): %s", power_ent, ex)
+                    return pd.DataFrame({col: pd.Series(np.nan, index=ref)})
+
+            columns[col] = take(add(power_ent, f"vermogen {sys_id}", _fetch_power), col, float)
+
+        energy_ent = sys_cfg.get("energy")
+        if energy_ent:
+            col = raw_hvac_energy_cumulative_kwh(sys_id)
+
+            def _fetch_energy(s, e, ref, progress, energy_ent=energy_ent, col=col):
+                try:
+                    cum = fetch_ha_numeric_series(energy_ent, s, e, resample_rule=rule, agg="last", on_chunk=lambda: progress.tick(""))
+                    return _align_observation_series(cum, ref).to_frame(col)
+                except DataFetchError as ex:
+                    logger.warning("Outdoor energie-integrator mislukt (%s): %s", energy_ent, ex)
+                    return pd.DataFrame({col: pd.Series(np.nan, index=ref)})
+
+            columns[col] = take(add(energy_ent, f"energie {sys_id}", _fetch_energy), col, float)
+
+    # --- per kamer ---
     for room_id, room in rooms.items():
         ent = room["entities"]
         label = room.get("label", room_id)
         prefix = room_id
 
         entity = ent["temperature"]
-        try:
-            t = fetch_ha_numeric_series(
-                entity, start_date, end_date, resample_rule=rule,
-                on_chunk=tick(f"{label} temp"),
-            )
-            data[f"{prefix}_temp"] = _align_series(t, ref_index)
-        except DataFetchError as e:
-            logger.warning("Kamertemp mislukt (%s): %s", entity, e)
-            data[f"{prefix}_temp"] = pd.Series(np.nan, index=ref_index)
+        col = f"{prefix}_temp"
+
+        def _fetch_temp(s, e, ref, progress, entity=entity, col=col):
+            try:
+                t = fetch_ha_numeric_series(entity, s, e, resample_rule=rule, on_chunk=lambda: progress.tick(""))
+                return _align_series(t, ref).to_frame(col)
+            except DataFetchError as ex:
+                logger.warning("Kamertemp mislukt (%s): %s", entity, ex)
+                return pd.DataFrame({col: pd.Series(np.nan, index=ref)})
+
+        columns[col] = take(add(entity, f"{label} temp", _fetch_temp), col, float)
 
         unit_out = ent.get("outdoor_temperature")
         if unit_out:
-            try:
-                tout_unit = fetch_ha_numeric_series(
-                    unit_out, start_date, end_date, resample_rule=rule,
-                    on_chunk=tick(f"{label} buiten (unit)"),
-                )
-                data[f"{prefix}_unit_outdoor_temp"] = _align_series(tout_unit, ref_index)
-            except DataFetchError as e:
-                logger.warning("Unit-buitentemp mislukt (%s): %s", unit_out, e)
+            col = f"{prefix}_unit_outdoor_temp"
+
+            def _fetch_unit_out(s, e, ref, progress, unit_out=unit_out, col=col):
+                try:
+                    tout_unit = fetch_ha_numeric_series(unit_out, s, e, resample_rule=rule, on_chunk=lambda: progress.tick(""))
+                    return _align_series(tout_unit, ref).to_frame(col)
+                except DataFetchError as ex:
+                    logger.warning("Unit-buitentemp mislukt (%s): %s", unit_out, ex)
+                    return pd.DataFrame({col: pd.Series(np.nan, index=ref)})
+
+            columns[col] = take(add(unit_out, f"{label} buiten (unit)", _fetch_unit_out), col, float)
+
+        fan_ent = ent.get("iu_fan")
+        if fan_ent:
+            col = room_iu_fan(prefix)
+
+            def _fetch_fan(s, e, ref, progress, fan_ent=fan_ent, col=col):
+                try:
+                    fan_speed = fetch_ha_numeric_series(fan_ent, s, e, resample_rule=rule, on_chunk=lambda: progress.tick(""))
+                    return _align_series(fan_speed, ref).fillna(0.0).to_frame(col)
+                except DataFetchError as ex:
+                    logger.warning("IU fan mislukt (%s): %s", fan_ent, ex)
+                    return pd.DataFrame({col: pd.Series(0.0, index=ref)})
+
+            columns[col] = take(add(fan_ent, f"{label} iu_fan", _fetch_fan), col, float)
 
         cons_ent = ent.get("consumption")
         if cons_ent:
-            try:
-                cum = fetch_ha_numeric_series(
-                    cons_ent, start_date, end_date, resample_rule=rule, agg="last",
-                    on_chunk=tick(f"{label} consumption"),
-                )
-                data[raw_room_consumption_cumulative_kwh(prefix)] = _align_observation_series(cum, ref_index)
-            except DataFetchError as e:
-                logger.warning("Consumption mislukt (%s): %s", cons_ent, e)
+            col = raw_room_consumption_cumulative_kwh(prefix)
+
+            def _fetch_cons(s, e, ref, progress, cons_ent=cons_ent, col=col):
+                try:
+                    cum = fetch_ha_numeric_series(cons_ent, s, e, resample_rule=rule, agg="last", on_chunk=lambda: progress.tick(""))
+                    return _align_observation_series(cum, ref).to_frame(col)
+                except DataFetchError as ex:
+                    logger.warning("Consumption mislukt (%s): %s", cons_ent, ex)
+                    return pd.DataFrame({col: pd.Series(np.nan, index=ref)})
+
+            columns[col] = take(add(cons_ent, f"{label} consumption", _fetch_cons), col, float)
 
         cc_ent = ent.get("climacontrol")
         if cc_ent:
-            try:
-                fan = fetch_ha_climate_fan_mode(
-                    cc_ent, start_date, end_date, resample_rule=rule,
-                    on_chunk=tick(f"{label} fan"),
-                )
-                data[f"{prefix}_fan_mode"] = _align_series(fan, ref_index).fillna("auto").astype(str)
-            except DataFetchError as e:
-                logger.warning("Fan mode mislukt (%s): %s", cc_ent, e)
-                data[f"{prefix}_fan_mode"] = pd.Series("auto", index=ref_index)
+            col = f"{prefix}_fan_mode"
+
+            def _fetch_fan_mode(s, e, ref, progress, cc_ent=cc_ent, col=col):
+                try:
+                    fan = fetch_ha_climate_fan_mode(cc_ent, s, e, resample_rule=rule, on_chunk=lambda: progress.tick(""))
+                    return _align_series(fan, ref).fillna("auto").astype(str).to_frame(col)
+                except DataFetchError as ex:
+                    logger.warning("Fan mode mislukt (%s): %s", cc_ent, ex)
+                    return pd.DataFrame({col: pd.Series("auto", index=ref)})
+
+            columns[col] = take(add(cc_ent, f"{label} fan", _fetch_fan_mode), col, object)
 
         for suffix, key in [
             ("operating", "operating"),
@@ -455,30 +507,46 @@ def _fetch_thermal_raw(
             ("schema_gepauzeerd", "schema_gepauzeerd"),
         ]:
             entity = ent[key]
-            try:
-                b = _fetch_bool_series(entity, start_date, end_date, on_chunk=tick(f"{label} {suffix}"))
-                b = b.resample(rule).max().fillna(0).astype(int) if not b.empty else b
-                data[f"{prefix}_{suffix}"] = _align_series(b, ref_index).fillna(0).astype(int)
-            except DataFetchError as e:
-                logger.warning("Binary sensor mislukt (%s): %s", entity, e)
-                data[f"{prefix}_{suffix}"] = pd.Series(0, index=ref_index, dtype=int)
+            col = f"{prefix}_{suffix}"
+
+            def _fetch_bool(s, e, ref, progress, entity=entity, col=col):
+                try:
+                    b = _fetch_bool_series(entity, s, e, on_chunk=lambda: progress.tick(""))
+                    b = b.resample(rule).max().fillna(0).astype(int) if not b.empty else b
+                    return _align_series(b, ref).fillna(0).astype(int).to_frame(col)
+                except DataFetchError as ex:
+                    logger.warning("Binary sensor mislukt (%s): %s", entity, ex)
+                    return pd.DataFrame({col: pd.Series(0, index=ref, dtype=int)})
+
+            columns[col] = take(add(entity, f"{label} {suffix}", _fetch_bool), col, int)
 
         for suffix, ent_key in [("koeling", "schema_koeling"), ("verwarming", "schema_verwarming")]:
             entity = ent[ent_key]
-            try:
-                sp, mode = fetch_ha_climate_setpoint(
-                    entity, start_date, end_date, resample_rule=rule,
-                    on_chunk=tick(f"{label} {suffix}"),
-                )
-                data[f"{prefix}_{suffix}_sp"] = _align_series(sp, ref_index)
-                mode_a = _align_series(mode, ref_index).astype(str)
-                data[f"{prefix}_{suffix}_active"] = mode_a.isin(CLIMATE_ACTIVE).astype(int)
-            except DataFetchError as e:
-                logger.warning("Climate schema mislukt (%s): %s", entity, e)
-                data[f"{prefix}_{suffix}_sp"] = pd.Series(np.nan, index=ref_index)
-                data[f"{prefix}_{suffix}_active"] = pd.Series(0, index=ref_index, dtype=int)
+            sp_col = f"{prefix}_{suffix}_sp"
+            active_col = f"{prefix}_{suffix}_active"
 
-    return pd.DataFrame(data, index=ref_index)
+            def _fetch_schema(s, e, ref, progress, entity=entity, sp_col=sp_col, active_col=active_col):
+                try:
+                    sp, mode = fetch_ha_climate_setpoint(entity, s, e, resample_rule=rule, on_chunk=lambda: progress.tick(""))
+                    sp_a = _align_series(sp, ref)
+                    mode_a = _align_series(mode, ref).astype(str)
+                    active_a = mode_a.isin(CLIMATE_ACTIVE).astype(int)
+                    return pd.DataFrame({sp_col: sp_a, active_col: active_a})
+                except DataFetchError as ex:
+                    logger.warning("Climate schema mislukt (%s): %s", entity, ex)
+                    return pd.DataFrame({
+                        sp_col: pd.Series(np.nan, index=ref),
+                        active_col: pd.Series(0, index=ref, dtype=int),
+                    })
+
+            df = add(entity, f"{label} {suffix}", _fetch_schema)
+            columns[sp_col] = take(df, sp_col, float)
+            columns[active_col] = take(df, active_col, int)
+
+    # Elk veld is onafhankelijk gecachet en kan dus een net iets andere dekking hebben;
+    # combineren tot één DataFrame lijnt automatisch uit op de unie van hun indices.
+    non_empty = {k: v for k, v in columns.items() if len(v)}
+    return pd.DataFrame(non_empty) if non_empty else pd.DataFrame()
 
 
 def load_thermal_frame(
@@ -494,32 +562,11 @@ def load_thermal_frame(
     rooms = get_thermal_rooms(rooms)
     outdoor_systems = outdoor_systems or get_outdoor_systems()
     rule = _resample_rule()
-    cache_type = _thermal_cache_type(rooms, outdoor_systems, rule=rule)
-
-    def fetch_range(range_start: datetime, range_end: datetime) -> pd.DataFrame:
-        ref_index = _reference_index(range_start, range_end, rule)
-        if len(ref_index) == 0:
-            return pd.DataFrame()
-        total_req = _total_ha_requests(range_start, range_end, rooms, outdoor_systems)
-        period = f"{range_start:%Y-%m-%d} → {range_end:%Y-%m-%d}"
-        ctx = ThermalFetchProgress(total_req, period=period) if total_req > 0 else nullcontext(None)
-        with ctx as progress:
-            raw = _fetch_thermal_raw(
-                loader, range_start, range_end,
-                rooms=rooms, outdoor_systems=outdoor_systems, rule=rule,
-                ref_index=ref_index, progress=progress,
-            )
-        if not raw.empty and "outdoor_temp" in raw.columns:
-            cov = float(raw["outdoor_temp"].notna().mean())
-            if cov < 0.1:
-                raise DataFetchError(
-                    f"Buitentemp ontbreekt voor {range_start:%Y-%m-%d}..{range_end:%Y-%m-%d} "
-                    f"(dekking {cov:.0%}) — check {get_outdoor_temp_sensor()}"
-                )
-        return raw
 
     t0 = time.monotonic()
-    raw = loader._load_incremental(cache_type, start_date, end_date, fetch_range)
+    raw = _load_thermal_fields(
+        loader, start_date, end_date, rooms=rooms, outdoor_systems=outdoor_systems, rule=rule,
+    )
     model = build_model_frame(
         raw, target_index, outdoor_systems=outdoor_systems, rooms=rooms,
     )
@@ -564,7 +611,7 @@ def load_thermal_frame(
             first,
         )
     logger.info(
-        "Thermal data: %d kolommen, %d stappen (%.1fs, cache=%s)",
-        len(model.columns), len(model), time.monotonic() - t0, cache_type,
+        "Thermal data: %d kolommen, %d stappen (%.1fs, per-veld cache)",
+        len(model.columns), len(model), time.monotonic() - t0,
     )
     return model

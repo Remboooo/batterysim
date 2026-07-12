@@ -168,6 +168,7 @@ THERMAL_ROOMS: Dict[str, Dict[str, Any]] = {
             "set_temperature": "sensor.climacontrol_kantoor_zolder_set_temperature",
             "outdoor_temperature": "sensor.climacontrol_kantoor_zolder_outdoor_temperature",
             "operating": "sensor.climacontrol_kantoor_zolder_operating",
+            "iu_fan": "sensor.climacontrol_kantoor_zolder_iu_fan",
             "consumption": "sensor.climacontrol_kantoor_zolder_consumption",
             "current": "sensor.climacontrol_kantoor_zolder_current",
         },

@@ -28,6 +28,7 @@ def room_key(ha_key: str) -> Dict[str, str]:
         "set_temperature": f"sensor.{cc}_set_temperature",
         "outdoor_temperature": f"sensor.{cc}_outdoor_temperature",
         "operating": f"sensor.{cc}_operating",
+        "iu_fan": f"sensor.{cc}_iu_fan",
         "consumption": f"sensor.{cc}_consumption",
         "current": f"sensor.{cc}_current",
         "aanwezigheid": f"binary_sensor.{ha_key}_klimaat_aanwezigheid",
