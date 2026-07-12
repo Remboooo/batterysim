@@ -97,14 +97,21 @@ Per buitenunit (bv. `achter`, `voor`):
 
 ## Stap 3 — Cache legen en data ophalen
 
-Bij entity-wijzigingen of na grote pipeline-updates:
+De raw HA-cache is **per veld** (temperatuur, vermogen, operating, ...), niet één
+bestand voor de hele configuratie — elk veld heeft zijn eigen `thermal_ent_*.pkl`.
+Een nieuw veld toevoegen (zoals `iu_fan`) of één entity-naam wijzigen forceert dus
+alleen een fetch voor dát veld, niet voor alles. Om écht alles opnieuw op te halen:
 
 ```powershell
-Remove-Item data\cache\thermal_ha_*.pkl -ErrorAction SilentlyContinue
+Remove-Item data\cache\thermal_ent_*.pkl -ErrorAction SilentlyContinue
 Remove-Item data\cache\thermal_model.pkl -ErrorAction SilentlyContinue
 ```
 
-Eerste run haalt ~365 dagen HA-data op (15–30 min afhankelijk van aantal ruimtes).
+Eerste run haalt ~365 dagen HA-data op voor alle velden tegelijk (kan een paar uur
+duren, afhankelijk van hoe druk je HA-instantie de geschiedenis-API kan bedienen —
+sommige sensoren rapporteren elke 30–60s en een jaar daarvan opvragen is zwaar).
+Latere runs — inclusief na het toevoegen van een nieuw veld — hergebruiken alles
+wat al gecached is en halen alleen op wat nog ontbreekt.
 
 ---
 
@@ -215,8 +222,39 @@ Normaal: `Cache: tail-gat overgeslagen` — geen HA-fetch voor laatste ~1–6 uu
 | `thermal/calibrate.py` | Kalibratie per ruimte (instant, lineaire regressie) |
 | `thermal/pipeline.py` | Orchestratie: kalibreren, valideren, HTML-rapport |
 | `thermal/controller.py` | `ha_replay_mode` — HVAC-modus-inferentie uit HA-schema |
-| `data/cache/thermal_ha_*.pkl` | Raw HA-cache |
+| `thermal/power_alloc.py` | Vermogensverdeling over gelijktijdig actieve kamers (`operating` > `iu_fan` > schema) |
+| `data/cache/thermal_ent_*.pkl` | Raw HA-cache, één bestand per veld |
 | `data/cache/thermal_model.pkl` | Gekalibreerd artifact |
+
+---
+
+## Mogelijke toekomstige verbeteringen
+
+Onderzocht maar (nog) niet gebouwd — zie `thermal/ROADMAP.md` voor de volledige
+analyse:
+
+- **Vertrouwens-gewogen `consumption`-interpolatie.** `{room}_consumption` is een
+  cumulatieve teller die alleen bij ronde energie-drempels (x.2/x.5/x.8/x.0 kWh)
+  update — lineair interpoleren tussen die updates (reset-bij-turn-on uitgezonderd)
+  gaf bij een eerste check een systematische onderschatting en wisselende
+  correlatie met het gemeten totaalvermogen (0.86 / 0.28 / **−0.33** over drie
+  kamers). Vermoedelijke oorzaak: gedurende lange, schaars-bijgewerkte periodes
+  worden korte, krachtige bursts uitgesmeerd over de hele periode. Een
+  vertrouwens-bewuste variant — alleen interpoleren wanneer opeenvolgende updates
+  dicht bij elkaar liggen (= hoog vermogen, van nature fijnmazig), terugvallen op
+  `nominal_kw` tijdens lange, schaarse gaten — is niet geprobeerd.
+- **`iu_fan`-waarde als verdeelgewicht.** De ventilatorstand zelf (i.p.v. alleen
+  aan/uit) leek een logische verdeelsleutel tussen gelijktijdig actieve kamers op
+  hetzelfde buitensysteem, maar bleek bij minuutresolutie niet monotoon met
+  vermogen te correleren (fan=3 had de laagste mediaan, zelfs 0W) — vermoedelijk
+  vertraging tussen ventilator-commando en compressor-respons, of een
+  "naloop-ventilatie" stand na het bereiken van de setpoint. Zou bij
+  uur-gemiddelde resolutie (i.p.v. per-minuut) mogelijk wel bruikbaar zijn.
+- **`{room}_klimaat` in de pipeline opnemen.** Al gemapt in
+  `room_entities.py::room_key()` maar nog niet gefetcht — de eigenlijke
+  regel-hendel voor een toekomstige controller (zie `ROADMAP.md` fase 5), en een
+  schoner "was er echt heat/cool gecommandeerd"-signaal dan uit schema-state
+  afgeleid.
 
 ---
 

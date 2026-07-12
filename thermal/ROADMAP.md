@@ -24,9 +24,29 @@ works for your house.
 - `operating` sensor resample bug fixed (`thermal/loader.py`) — was silently
   dropping sub-15-minute pulses; confirmed via raw HA history that
   `operating` now tracks outdoor power within a few seconds.
+- Mean-resample order bug fixed (`fetch_ha_numeric_series`): HA's recorder is
+  log-on-change, so a stretch with no raw samples means the value held
+  constant, not that data is missing. Resampling straight to hourly buckets
+  before reconstructing that held value fabricated non-zero readings during
+  genuinely idle hours (confirmed against a case the user verified directly
+  in the HA UI). Fixed by reconstructing at fine (1min) resolution first,
+  then averaging.
+- `iu_fan` (indoor-unit fan speed) identified as a full-window gating signal
+  — covers the entire usable dataset (since ~installation, matching room
+  temp coverage) unlike `operating` (only from 2026-04-16). Validated against
+  raw history: drops to 0 exactly during an independently-confirmed
+  zero-power hour. Its *value* (fan level 1–5+) turned out not to be a
+  reliable power-split weight at minute resolution (noisy/non-monotonic,
+  possibly idle-circulation-at-nonzero-fan) — used only as an on/off gate,
+  not a weight; `nominal_kw` remains the split weight.
 - Power allocation (`thermal/power_alloc.py`): splits an outdoor unit's
   measured total power across simultaneously-active rooms on that system,
-  weighted by characteristic capacity (`nominal_kw`).
+  weighted by characteristic capacity (`nominal_kw`). "Active" is decided by
+  a three-tier cascade — `operating` (most precise, narrowest coverage) >
+  `iu_fan` (full coverage) > schema (always available, coarsest, only used
+  when neither of the above has data) — each tier already falls back
+  cleanly to the next when it has no data for a given hour, so this
+  degrades gracefully across the whole dataset without special-casing.
 - Cooling/heating rate: fit both a flat rate (°C/h) and a power-proportional
   rate (°C/h per kW allocated), keep whichever gives lower RMSE per
   room/mode. The power-proportional form is the one that matters for
@@ -41,12 +61,15 @@ works for your house.
   over those idle-but-scheduled hours and gets diluted; the power-rate fit
   regresses against *measured* allocated power, which is genuinely ~0 during
   those hours, so they naturally drop out.
+- Raw HA cache moved from one file per whole config to one file per
+  individual field (`thermal_ent_*.pkl`) — adding a new tracked signal (like
+  `iu_fan`) or changing one room's entity mapping now only fetches that
+  field, not a full-year refetch of everything. Existing cache migrated
+  in-place rather than re-fetched from scratch.
 
-**Still open from this phase:** verify the power-allocation + power-rate fit
-end-to-end once the `operating`-bug-fixed cache finishes refetching (in
-progress as of writing). If a room's power-proportional fit doesn't
-meaningfully beat the flat rate, it just falls back to flat — that's fine for
-Phase 1–3, but matters more for Phase 4 (extrapolation).
+See `thermal/SETUP.md`'s "Mogelijke toekomstige verbeteringen" for ideas
+investigated but not (yet) built: confidence-aware `consumption`
+interpolation, and adding `{room}_klimaat` to the pipeline.
 
 ---
 
