@@ -29,8 +29,30 @@ logger = logging.getLogger(__name__)
 
 CLIMATE_ACTIVE = {"cool", "heat", "auto", "dry", "fan_only"}
 HA_CHUNK_DAYS = 10
+HA_FETCH_RETRIES = 2  # extra pogingen na de eerste, bij timeout/verbindingsfout
 
 ChunkCallback = Callable[[], None]
+
+
+def _get_with_retry(url: str, headers: Dict[str, str], *, timeout: float) -> requests.Response:
+    """GET met een paar retries bij timeout/verbindingsfout.
+
+    Eén chunk-timeout gooide voorheen de complete entity-fetch weg (alle al
+    opgehaalde chunks verloren), voor een heel jaar geschiedenis via losse
+    10-dagen requests op sensoren die soms elke 30-60s een sample hebben —
+    een enkele trage/verloren request is dan eerder regel dan uitzondering.
+    """
+    last_exc: Optional[requests.RequestException] = None
+    for attempt in range(HA_FETCH_RETRIES + 1):
+        try:
+            response = requests.get(url, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            return response
+        except requests.RequestException as e:
+            last_exc = e
+            if attempt < HA_FETCH_RETRIES:
+                time.sleep(1.5 * (attempt + 1))
+    raise last_exc  # type: ignore[misc]
 
 
 def _resample_rule() -> str:
@@ -131,8 +153,7 @@ def fetch_ha_numeric_series(
             f"filter_entity_id={entity_id}&end_time={chunk_end.isoformat()}&minimal_response=1"
         )
         try:
-            response = requests.get(url, headers=headers, timeout=60)
-            response.raise_for_status()
+            response = _get_with_retry(url, headers, timeout=60)
             payload = response.json()
             if payload and payload[0]:
                 df = pd.DataFrame(payload[0])
@@ -180,8 +201,7 @@ def fetch_ha_climate_setpoint(
             f"filter_entity_id={entity_id}&end_time={chunk_end.isoformat()}"
         )
         try:
-            response = requests.get(url, headers=headers, timeout=60)
-            response.raise_for_status()
+            response = _get_with_retry(url, headers, timeout=60)
             payload = response.json()
             if payload and payload[0]:
                 for row in payload[0]:
@@ -213,6 +233,9 @@ def fetch_ha_climate_setpoint(
     return sp_r, mode_r
 
 
+_BOOL_TRUTHY = frozenset({"on", "true", "1", "home", "yes"})
+
+
 def _fetch_bool_series(
     entity_id: str,
     start_date: datetime,
@@ -220,7 +243,16 @@ def _fetch_bool_series(
     *,
     on_chunk: Optional[ChunkCallback] = None,
 ) -> pd.Series:
-    """Binary/status sensor via HA history."""
+    """Binary/status sensor via HA history, als 0/1 op HA_RESAMPLE_RULE.
+
+    Resampled met ``.max()`` (any-true-wins), niet ``.last()``: een korte
+    True-puls die volledig binnen één 15-min bucket valt (bv. compressor-
+    ``operating`` dat binnen enkele minuten weer omslaat) zou anders
+    verdwijnen zodra de bucket toevallig op False eindigt — dat onderschat
+    snel wisselende signalen systematisch, ook na een latere max-resample
+    naar een groter interval (die kan alleen nog terugvinden wat hier al
+    bewaard is gebleven).
+    """
     headers = {"Authorization": f"Bearer {HA_TOKEN}", "content-type": "application/json"}
     start = pd.to_datetime(start_date)
     end = pd.to_datetime(end_date)
@@ -233,8 +265,7 @@ def _fetch_bool_series(
             f"filter_entity_id={entity_id}&end_time={chunk_end.isoformat()}&minimal_response=1"
         )
         try:
-            response = requests.get(url, headers=headers, timeout=30)
-            response.raise_for_status()
+            response = _get_with_retry(url, headers, timeout=30)
             payload = response.json()
             if payload and payload[0]:
                 df = pd.DataFrame(payload[0])
@@ -248,10 +279,11 @@ def _fetch_bool_series(
         current = chunk_end
 
     if not parts:
-        return pd.Series(dtype=object)
+        return pd.Series(dtype=float)
     s = pd.concat(parts)
     s = s[~s.index.duplicated(keep="last")].sort_index()
-    return s.resample(HA_RESAMPLE_RULE).last().ffill()
+    b = s.str.lower().isin(_BOOL_TRUTHY).astype(int)
+    return b.resample(HA_RESAMPLE_RULE).max().ffill()
 
 
 def fetch_ha_climate_fan_mode(
@@ -276,8 +308,7 @@ def fetch_ha_climate_fan_mode(
             f"filter_entity_id={entity_id}&end_time={chunk_end.isoformat()}"
         )
         try:
-            response = requests.get(url, headers=headers, timeout=60)
-            response.raise_for_status()
+            response = _get_with_retry(url, headers, timeout=60)
             payload = response.json()
             if payload and payload[0]:
                 for row in payload[0]:
@@ -417,7 +448,6 @@ def _fetch_thermal_raw(
             entity = ent[key]
             try:
                 b = _fetch_bool_series(entity, start_date, end_date, on_chunk=tick(f"{label} {suffix}"))
-                b = b.astype(str).str.lower().isin({"on", "true", "1", "home", "yes"}).astype(int)
                 b = b.resample(rule).max().fillna(0).astype(int) if not b.empty else b
                 data[f"{prefix}_{suffix}"] = _align_series(b, ref_index).fillna(0).astype(int)
             except DataFetchError as e:
