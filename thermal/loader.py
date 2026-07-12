@@ -172,7 +172,16 @@ def fetch_ha_numeric_series(
     s = pd.concat(parts)
     s = s[~s.index.duplicated(keep="last")].sort_index()
     if agg == "mean":
-        return s.resample(resample_rule).mean()
+        # HA's recorder is log-on-change: a sensor holds its last value until a new one is
+        # logged, so a stretch with no raw samples is NOT missing data — it means the value
+        # was constant. Resampling the sparse raw samples straight to hourly buckets treats
+        # such an hour as NaN (no samples to average), and a later ffill would then wrongly
+        # carry forward the *previous hour's aggregate mean* instead of the true held value.
+        # Reconstruct the continuous held-value signal at fine resolution first, then average
+        # that into the target buckets — this makes e.g. a genuinely-idle hour average out to
+        # the true idle value instead of inheriting whatever the prior (active) hour averaged.
+        fine = s.resample("1min").ffill()
+        return fine.resample(resample_rule).mean()
     if agg == "last":
         return s.resample(resample_rule).last().ffill()
     raise ValueError(f"Onbekende agg: {agg}")
